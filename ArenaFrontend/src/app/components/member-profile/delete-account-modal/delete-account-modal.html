@@ -1,0 +1,25 @@
+<div class="edit-overlay">
+  <div class="edit-modal" role="dialog" aria-modal="true" aria-labelledby="daModalTitle" (keydown)="onKeydown($event)">
+    <div class="edit-modal-hdr">
+      <h3 id="daModalTitle">{{ 'settings.deleteAccount' | translate }}</h3>
+      <button type="button" class="edit-close" (click)="close()" [disabled]="deleting()" [attr.aria-label]="'profile.cancel' | translate">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <p class="da-warning">{{ 'settings.deleteAccountWarning' | translate }}</p>
+    <div class="edit-fields">
+      <label>{{ 'settings.passwordRequired' | translate }}
+        <input type="password" [value]="password()" (input)="password.set($any($event.target).value)" [attr.aria-invalid]="!!error()" />
+      </label>
+    </div>
+    @if (error(); as err) {
+      <p class="edit-error" role="alert">{{ err }}</p>
+    }
+    <div class="edit-actions">
+      <button class="edit-cancel" (click)="close()" [disabled]="deleting()">{{ 'settings.deleteAccountCancel' | translate }}</button>
+      <button class="edit-save edit-save-danger" (click)="confirm()" [disabled]="deleting() || !password()">
+        @if (deleting()) { <span class="edit-spinner" aria-hidden="true"></span> {{ 'memberProfile.dash.saving' | translate }} } @else { {{ 'settings.deleteAccountConfirm' | translate }} }
+      </button>
+    </div>
+  </div>
+</div>

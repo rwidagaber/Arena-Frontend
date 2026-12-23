@@ -1,0 +1,55 @@
+<div class="edit-overlay">
+  <div class="edit-modal" role="dialog" aria-modal="true" aria-labelledby="acctModalTitle" (keydown)="onKeydown($event)">
+    <div class="edit-modal-hdr">
+      <h3 id="acctModalTitle">{{ 'memberProfile.dash.setAccount' | translate }}</h3>
+      <button type="button" class="edit-close" (click)="close()" [disabled]="saving()" [attr.aria-label]="'profile.cancel' | translate">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="edit-avatar">
+      <div class="edit-avatar-preview">
+        @if (image()) {
+          <img [src]="image()" alt="" />
+        } @else {
+          <span class="edit-avatar-ph" aria-hidden="true">{{ firstName()?.[0] }}{{ lastName()?.[0] }}</span>
+        }
+      </div>
+      <div class="edit-avatar-actions">
+        <label class="edit-avatar-btn">
+          <input type="file" accept="image/*" (change)="onImageSelected($event)" hidden />
+          {{ (image() ? 'memberProfile.dash.changePhoto' : 'memberProfile.dash.uploadPhoto') | translate }}
+        </label>
+        @if (image()) {
+          <button type="button" class="edit-avatar-remove" (click)="removeImage()">{{ 'memberProfile.dash.remove' | translate }}</button>
+        }
+      </div>
+    </div>
+    <div class="edit-fields">
+      <label>{{ 'profile.firstName' | translate }}
+        <input type="text" [value]="firstName()" (input)="firstName.set($any($event.target).value)" [attr.aria-invalid]="!firstName().trim()" />
+      </label>
+      <label>{{ 'profile.lastName' | translate }}
+        <input type="text" [value]="lastName()" (input)="lastName.set($any($event.target).value)" [attr.aria-invalid]="!lastName().trim()" />
+      </label>
+      <label>{{ 'profile.phone' | translate }}
+        <input type="tel" [value]="phone()" (input)="phone.set($any($event.target).value)" />
+      </label>
+      <label>{{ 'profile.gender' | translate }}
+        <select [value]="gender()" (change)="gender.set($any($event.target).value)">
+          <option value="">{{ 'profile.notSet' | translate }}</option>
+          <option value="Male">{{ 'memberProfile.male' | translate }}</option>
+          <option value="Female">{{ 'memberProfile.female' | translate }}</option>
+        </select>
+      </label>
+    </div>
+    @if (error(); as err) {
+      <p class="edit-error" role="alert">{{ err }}</p>
+    }
+    <div class="edit-actions">
+      <button class="edit-cancel" (click)="close()" [disabled]="saving()">{{ 'profile.cancel' | translate }}</button>
+      <button class="edit-save" (click)="save()" [disabled]="saving() || !valid()">
+        @if (saving()) { <span class="edit-spinner" aria-hidden="true"></span> {{ 'memberProfile.dash.saving' | translate }} } @else { {{ 'profile.saveChanges' | translate }} }
+      </button>
+    </div>
+  </div>
+</div>

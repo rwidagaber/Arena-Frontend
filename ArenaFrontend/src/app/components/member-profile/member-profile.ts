@@ -24,6 +24,9 @@ import type { WorkoutPlanDto } from '../../core/models/workout';
 import { BookingSection } from './booking-section/booking-section';
 import { BookingService } from '../../core/services/booking.service';
 import type { BookingDto } from '../../core/models/booking';
+import { AccountEditModal } from './account-edit-modal/account-edit-modal';
+import { ChangePasswordModal } from './change-password-modal/change-password-modal';
+import { DeleteAccountModal } from './delete-account-modal/delete-account-modal';
 
 
 function mapAuthToProfile(dto: GetProfileDto): MemberProfileModel {
@@ -64,6 +67,9 @@ function mapAuthToProfile(dto: GetProfileDto): MemberProfileModel {
     WorkoutComponent,
 
     BookingSection,
+    AccountEditModal,
+    ChangePasswordModal,
+    DeleteAccountModal,
 ],
   templateUrl: './member-profile.html',
   styleUrl: './member-profile.css',
@@ -1049,144 +1055,14 @@ export class MemberProfile implements OnInit {
     return Number.isFinite(n) ? n : null;
   }
 
-  // ══════════ Account settings: personal info editor ══════════
+  // ══════════ Account settings modals (extracted to standalone components) ══════════
   showAccountEdit = signal(false);
-  savingAccount = signal(false);
-  acctError = signal<string | null>(null);
-  acctFirstName = signal('');
-  acctLastName = signal('');
-  acctPhone = signal('');
-  acctGender = signal('');
-  acctImage = signal<string | null>(null);
-
-  acctValid = computed(() => !!this.acctFirstName().trim() && !!this.acctLastName().trim());
-
-  openAccountEdit(): void {
-    const p = this.profile();
-    if (!p) return;
-    this.acctFirstName.set(p.firstName || '');
-    this.acctLastName.set(p.lastName || '');
-    this.acctPhone.set(p.phoneNumber || '');
-    this.acctGender.set(p.gender || '');
-    this.acctImage.set(p.profileImage ?? null);
-    this.acctError.set(null);
-    this.showAccountEdit.set(true);
-  }
-
-  closeAccountEdit(): void {
-    if (this.savingAccount()) return;
-    this.showAccountEdit.set(false);
-  }
-
-  onAccountImageSelected(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) { this.acctError.set('Please choose an image file.'); return; }
-    if (file.size > 2 * 1024 * 1024) { this.acctError.set('Image is too large (max 2MB).'); return; }
-    const reader = new FileReader();
-    reader.onload = () => { this.acctImage.set(reader.result as string); this.acctError.set(null); };
-    reader.readAsDataURL(file);
-  }
-
-  removeAccountImage(): void { this.acctImage.set(null); }
-
-  saveAccountEdit(): void {
-    const p = this.profile();
-    if (!p || this.savingAccount() || !this.acctValid()) return;
-    const dto: UpdateProfileDto = {
-      firstName: this.acctFirstName().trim(),
-      lastName: this.acctLastName().trim(),
-      phoneNumber: this.acctPhone().trim() || undefined,
-      gender: this.acctGender() || undefined,
-      profileImage: this.acctImage() ?? undefined,
-    };
-    this.savingAccount.set(true);
-    this.acctError.set(null);
-    this.memberService.updateProfile(dto).subscribe({
-      next: () => {
-        this.memberService.getProfile().pipe(catchError(() => of(null))).subscribe(prof => {
-          if (prof) {
-            this.profile.set(prof);
-          } else {
-            this.profile.set({
-              ...p,
-              firstName: dto.firstName ?? p.firstName,
-              lastName: dto.lastName ?? p.lastName,
-              phoneNumber: dto.phoneNumber ?? p.phoneNumber,
-              gender: dto.gender ?? p.gender,
-              profileImage: dto.profileImage ?? p.profileImage,
-            });
-          }
-          this.savingAccount.set(false);
-          this.showAccountEdit.set(false);
-        });
-      },
-      error: (err) => {
-        this.savingAccount.set(false);
-        const e = err?.error;
-        const msg = Array.isArray(e) ? e.join(', ') : typeof e === 'string' ? e : e?.message ?? e?.title ?? err?.message;
-        this.acctError.set(msg || this.translate.instant('memberProfile.dash.saveFailed'));
-      },
-    });
-  }
-
-  // ══════════ Account settings: change password ══════════
   showChangePassword = signal(false);
-  cpCurrentPassword = signal('');
-  cpNewPassword = signal('');
-  cpConfirmPassword = signal('');
-  savingPassword = signal(false);
-  cpError = signal<string | null>(null);
-  cpSuccess = signal<string | null>(null);
+  showDeleteAccount = signal(false);
 
-  cpValid = computed(() =>
-    !!this.cpCurrentPassword() && !!this.cpNewPassword() && !!this.cpConfirmPassword() &&
-    this.cpNewPassword().length >= 8
-  );
-
-  openChangePassword(): void {
-    this.cpCurrentPassword.set('');
-    this.cpNewPassword.set('');
-    this.cpConfirmPassword.set('');
-    this.cpError.set(null);
-    this.cpSuccess.set(null);
-    this.showChangePassword.set(true);
-  }
-
-  closeChangePassword(): void {
-    if (this.savingPassword()) return;
-    this.showChangePassword.set(false);
-  }
-
-  savePassword(): void {
-    if (this.savingPassword() || !this.cpValid()) return;
-    if (this.cpNewPassword() !== this.cpConfirmPassword()) {
-      this.cpError.set(this.translate.instant('auth.validation.passwordMismatch'));
-      return;
-    }
-    this.savingPassword.set(true);
-    this.cpError.set(null);
-    this.cpSuccess.set(null);
-    this.auth.changePassword({
-      oldPassword: this.cpCurrentPassword(),
-      newPassword: this.cpNewPassword(),
-      confirmNewPassword: this.cpConfirmPassword(),
-    }).subscribe({
-      next: () => {
-        this.cpSuccess.set(this.translate.instant('settings.passwordChanged'));
-        this.savingPassword.set(false);
-        this.cpCurrentPassword.set('');
-        this.cpNewPassword.set('');
-        this.cpConfirmPassword.set('');
-        setTimeout(() => this.closeChangePassword(), 2000);
-      },
-      error: (err) => {
-        this.cpError.set(err.message || 'Something went wrong');
-        this.savingPassword.set(false);
-      },
-    });
-  }
+  openAccountEdit(): void { this.showAccountEdit.set(true); }
+  openChangePassword(): void { this.showChangePassword.set(true); }
+  openDeleteAccount(): void { this.showDeleteAccount.set(true); }
 
   // ── Active Sessions ──
   loggingOutAll = signal(false);
@@ -1209,39 +1085,6 @@ export class MemberProfile implements OnInit {
   /** Empty-state CTA (no active plan) → the plans page. */
   goToPlans(): void {
     this.router.navigate(['/plans']);
-  }
-
-  // ══════════ Account settings: delete account ══════════
-  showDeleteAccount = signal(false);
-  deletingAccount = signal(false);
-  daPassword = signal('');
-  daError = signal<string | null>(null);
-
-  openDeleteAccount(): void {
-    this.daPassword.set('');
-    this.daError.set(null);
-    this.showDeleteAccount.set(true);
-  }
-
-  closeDeleteAccount(): void {
-    if (this.deletingAccount()) return;
-    this.showDeleteAccount.set(false);
-  }
-
-  confirmDeleteAccount(): void {
-    if (this.deletingAccount() || !this.daPassword()) return;
-    this.deletingAccount.set(true);
-    this.daError.set(null);
-    this.auth.deleteAccount({ password: this.daPassword() }).subscribe({
-      next: () => {
-        this.auth.clearSession();
-        this.router.navigate(['/']);
-      },
-      error: (err) => {
-        this.daError.set(err.message || 'Something went wrong');
-        this.deletingAccount.set(false);
-      },
-    });
   }
 
   isEditing = signal(false);
