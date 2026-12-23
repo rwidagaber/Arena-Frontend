@@ -62,7 +62,7 @@
       <form class="newsletter-form" (submit)="onNewsletterSubmit($event)">
         <label class="visually-hidden" for="newsletter-email">{{ 'footer.emailPlaceholder' | translate }}</label>
         <input id="newsletter-email" type="email" class="newsletter-input" [placeholder]="'footer.emailPlaceholder' | translate" required>
-        <button type="submit" class="newsletter-btn">
+        <button type="submit" class="newsletter-btn" [disabled]="newsletterSending()">
           {{ 'footer.subscribe' | translate }}
           <i class="bi bi-send-fill"></i>
         </button>
@@ -70,6 +70,11 @@
       @if (newsletterDone()) {
         <p class="newsletter-success" role="status">
           <i class="bi bi-check-circle-fill"></i>{{ 'footer.subscribedMsg' | translate }}
+        </p>
+      }
+      @if (newsletterError()) {
+        <p class="newsletter-error" role="status">
+          <i class="bi bi-exclamation-circle-fill"></i>{{ 'footer.subscribeError' | translate }}
         </p>
       }
     </div>

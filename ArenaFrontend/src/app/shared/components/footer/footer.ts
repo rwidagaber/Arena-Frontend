@@ -2,6 +2,7 @@ import { Component, ElementRef, inject, signal, computed, effect, afterNextRende
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import { TranslateService, TranslateModule } from '@ngx-translate/core';
 import { GymService } from '../../../core/services/gym.service';
+import { NewsletterService } from '../../../core/services/newsletter.service';
 import { TranslationService } from '../../../core/services/translation.service';
 import { WorkingHoursDay } from '../../../core/models/gym';
 
@@ -30,6 +31,7 @@ export class FooterComponent implements OnInit, OnDestroy {
   private translate = inject(TranslateService);
   private i18n = inject(TranslationService);
   private gym = inject(GymService);
+  private newsletter = inject(NewsletterService);
   private host = inject(ElementRef<HTMLElement>);
 
   currentYear = new Date().getFullYear();
@@ -81,15 +83,32 @@ export class FooterComponent implements OnInit, OnDestroy {
   /* ── Newsletter signup ──────────────────────────────────────────── */
   /** Toggles the inline "subscribed" confirmation under the form. */
   protected readonly newsletterDone = signal(false);
+  protected readonly newsletterError = signal(false);
+  protected readonly newsletterSending = signal(false);
 
   protected onNewsletterSubmit(event: Event): void {
     event.preventDefault();
-    const input = (event.target as HTMLFormElement).querySelector('input');
-    if (!input?.value) return;
-    // TODO: wire to backend API
-    input.value = '';
-    this.newsletterDone.set(true);
-    setTimeout(() => this.newsletterDone.set(false), 4000);
+    const form = event.target as HTMLFormElement;
+    const input = form.querySelector('input');
+    const email = input?.value?.trim();
+    if (!email || this.newsletterSending()) return;
+
+    this.newsletterSending.set(true);
+    this.newsletterError.set(false);
+
+    this.newsletter.subscribe(email).subscribe({
+      next: () => {
+        this.newsletterSending.set(false);
+        form.reset();
+        this.newsletterDone.set(true);
+        setTimeout(() => this.newsletterDone.set(false), 4000);
+      },
+      error: () => {
+        this.newsletterSending.set(false);
+        this.newsletterError.set(true);
+        setTimeout(() => this.newsletterError.set(false), 4000);
+      }
+    });
   }
 
   /* ── Animated stat counters ─────────────────────────────────────── */
