@@ -177,13 +177,14 @@ export class NotificationService {
   // ── SignalR ───────────────────────────────────────────────────────
   connectHub() {
     this.hubRefCount++;
-    const token = this.auth.accessToken;
-    if (!token || this.hub) return;
+    if (!this.auth.isLoggedIn || this.hub) return;
 
+    // Auth rides on the httpOnly access-token cookie (see AuthService) - the
+    // browser attaches it to the hub's negotiate/connect requests automatically
+    // as long as withCredentials is on.
     this.hub = new signalR.HubConnectionBuilder()
       .withUrl(`${this.apiBase}/hubs/notifications`, {
-        accessTokenFactory: () => this.auth.accessToken ?? '',
-        withCredentials: false
+        withCredentials: true
       })
       .withAutomaticReconnect()
       .build();

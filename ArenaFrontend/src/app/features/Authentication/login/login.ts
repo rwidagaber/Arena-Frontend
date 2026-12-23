@@ -103,7 +103,10 @@ export class LoginComponent implements OnInit, AfterViewInit, OnDestroy {
 
     const { rememberMe, ...loginDto } = this.form.getRawValue();
 
-    this.auth.login(loginDto as any, rememberMe ?? false).subscribe({
+    // The backend now uses RememberMe itself to decide whether the refresh-token
+    // cookie survives a browser restart (see AuthController.SetAuthCookies), so it
+    // has to travel in the request body too, not just drive local storage choice.
+    this.auth.login({ ...loginDto, RememberMe: rememberMe ?? false } as any, rememberMe ?? false).subscribe({
       next: () => {
         this.loading = false;
         if (this.auth.isSubscribed) {
