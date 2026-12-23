@@ -1,13 +1,9 @@
 import {
   HttpInterceptorFn, HttpErrorResponse
 } from '@angular/common/http';
-import { inject } from '@angular/core';
-import { catchError, throwError, switchMap, BehaviorSubject, filter, take } from 'rxjs';
+import { catchError, throwError } from 'rxjs';
 import { TranslateService } from '@ngx-translate/core';
-import { AuthService } from '../../services/auth';
-
-let isRefreshing = false;
-const refreshTokenSubject = new BehaviorSubject<string | null>(null);
+import { inject } from '@angular/core';
 
 const STATUS_MESSAGE_KEYS: Record<number, string> = {
   400: 'auth.errors.invalidRequest',
@@ -45,7 +41,6 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
     return next(req);
   }
 
-  const authService = inject(AuthService);
   const translate = inject(TranslateService);
 
   const translatedError = (key: string, params?: Record<string, unknown>) =>
@@ -54,52 +49,12 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
   return next(req).pipe(
     catchError((err) => {
 
-      // ── Refresh Token Logic ───────────────────────────────────────────────
-      if (err instanceof HttpErrorResponse && err.status === 401) {
-
-        if (req.url.includes('/auth/refresh')) {
-          isRefreshing = false;
-          authService.clearSession();
-          return translatedError(SESSION_EXPIRED_KEY);
-        }
-
-        if (!req.url.includes('/auth/login')) {
-
-          if (!isRefreshing) {
-            isRefreshing = true;
-            refreshTokenSubject.next(null);
-
-            return authService.refresh().pipe(
-              switchMap((tokens) => {
-                isRefreshing = false;
-                refreshTokenSubject.next(tokens.accessToken);
-
-                const retryReq = req.clone({
-                  setHeaders: { Authorization: `Bearer ${tokens.accessToken}` }
-                });
-                return next(retryReq);
-              }),
-              catchError((refreshErr) => {
-                isRefreshing = false;
-                refreshTokenSubject.next(null);
-                authService.clearSession();
-                return translatedError(SESSION_EXPIRED_KEY);
-              })
-            );
-
-          } else {
-            return refreshTokenSubject.pipe(
-              filter(token => token !== null),
-              take(1),
-              switchMap(token => {
-                const retryReq = req.clone({
-                  setHeaders: { Authorization: `Bearer ${token!}` }
-                });
-                return next(retryReq);
-              })
-            );
-          }
-        }
+      // The refresh-and-retry dance for an expired access token lives in
+      // authInterceptor, which runs closer to the actual request and sees this
+      // same 401 first; by the time it reaches here, either that retry already
+      // succeeded (no error at all) or the session is genuinely over.
+      if (err instanceof HttpErrorResponse && err.status === 401 && !req.url.includes('/auth/login')) {
+        return translatedError(SESSION_EXPIRED_KEY);
       }
 
       // ── Normal Error Handling ─────────────────────────────────────────────
