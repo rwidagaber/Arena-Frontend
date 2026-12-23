@@ -139,6 +139,7 @@
     "emailPlaceholder": "أدخل بريدك الإلكتروني",
     "subscribe": "اشترك",
     "subscribedMsg": "تم الاشتراك! أهلاً بك في الأرينا.",
+    "subscribeError": "حدث خطأ ما. يرجى المحاولة مرة أخرى.",
     "emailErrorMsg": "يرجى إدخال بريد إلكتروني صحيح.",
     "followUs": "تابعنا",
     "openNow": "مفتوح الآن",
