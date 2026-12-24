@@ -43,28 +43,10 @@ export class CheckoutComponent implements OnInit {
           this.hasAi = savedHasAi === 'true';
         }
 
-        // Add a delay before refreshing to allow the Paymob webhook to process in the backend!
         if (this.paymentStatus === 'success') {
-          setTimeout(() => {
-            this.authService.refresh().subscribe({
-              next: () => {
-                console.log('Auth token refreshed after payment webhook delay');
-                this.authService.getMe().subscribe({
-                  next: (profile) => {
-                    if (profile?.activeSubscription) {
-                      this.hasAi = !!profile.activeSubscription.hasAI;
-                    }
-                    localStorage.removeItem('checkout_plan_has_ai');
-                  },
-                  error: () => localStorage.removeItem('checkout_plan_has_ai')
-                });
-              },
-              error: err => {
-                console.error('Failed to refresh token after payment', err);
-                localStorage.removeItem('checkout_plan_has_ai');
-              }
-            });
-          }, 3000); // 3-second delay prevents the race condition
+          // The Paymob webhook that activates the subscription races this redirect -
+          // poll a few times with backoff instead of guessing a single fixed delay.
+          this.pollForActiveSubscription();
         } else {
           localStorage.removeItem('checkout_plan_has_ai');
         }
@@ -79,6 +61,35 @@ export class CheckoutComponent implements OnInit {
         this.router.navigate(['/home']);
       }
     });
+  }
+
+  /** Retries refresh()+getMe() a few times (short backoff) until activeSubscription
+   *  shows up, instead of guessing how long the Paymob webhook takes to land. */
+  private pollForActiveSubscription(attempt = 1, maxAttempts = 5, delayMs = 1200): void {
+    this.authService.refresh().subscribe({
+      next: () => {
+        this.authService.getMe().subscribe({
+          next: (profile) => {
+            if (profile?.activeSubscription) {
+              this.hasAi = !!profile.activeSubscription.hasAI;
+              localStorage.removeItem('checkout_plan_has_ai');
+              return;
+            }
+            this.retryOrGiveUp(attempt, maxAttempts, delayMs);
+          },
+          error: () => this.retryOrGiveUp(attempt, maxAttempts, delayMs)
+        });
+      },
+      error: () => this.retryOrGiveUp(attempt, maxAttempts, delayMs)
+    });
+  }
+
+  private retryOrGiveUp(attempt: number, maxAttempts: number, delayMs: number): void {
+    if (attempt >= maxAttempts) {
+      localStorage.removeItem('checkout_plan_has_ai');
+      return;
+    }
+    setTimeout(() => this.pollForActiveSubscription(attempt + 1, maxAttempts, delayMs), delayMs);
   }
 
   goToHome(): void {
