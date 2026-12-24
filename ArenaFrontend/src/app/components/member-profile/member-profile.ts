@@ -653,7 +653,7 @@ export class MemberProfile implements OnInit {
   ngOnInit(): void {
     const cached = this.auth.currentUser$.subscribe(user => {
       if (user && user.firstName) {
-        this.profile.set(mapAuthToProfile(user));
+        this.profile.set(mapAuthToProfile(user as unknown as GetProfileDto));
       }
     });
     cached.unsubscribe();

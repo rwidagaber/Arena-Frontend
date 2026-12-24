@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 import { Router } from '@angular/router';
 import { AuthService } from '../../../core/services/auth';
+import { AppHttpError } from '../../../core/interceptors/error/error-interceptor';
 import { minAgeValidator } from '../../../shared/utils/validators/min-age.validator';
 import { phoneValidator } from '../../../shared/utils/validators/phoneValidator';
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
@@ -92,7 +93,7 @@ export class CompleteProfileComponent implements OnInit, OnDestroy {
         window.removeEventListener('popstate', this.preventBack);
         this.router.navigate(['/home']);
       },
-      error: (err: any) => {
+      error: (err: AppHttpError) => {
         this.loading = false;
         this.serverError = err.i18nKey ?? err.message;
       }

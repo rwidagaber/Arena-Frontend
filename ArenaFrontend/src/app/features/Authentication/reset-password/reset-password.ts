@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, Validators, ValidatorFn, AbstractControl, ValidationErrors } from '@angular/forms';
 import { Router, ActivatedRoute } from '@angular/router';
 import { AuthService } from '../../../core/services/auth';
+import { AppHttpError } from '../../../core/interceptors/error/error-interceptor';
 import { strongPasswordValidator } from '../../../shared/utils/validators/password.validator';
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
 import { TranslationService } from '../../../core/services/translation.service';
@@ -92,7 +93,7 @@ export class ResetPasswordComponent implements OnInit, OnDestroy {
         this.success = true;
         setTimeout(() => this.router.navigate(['/login']), 2000);
       },
-      error: (err: any) => {
+      error: (err: AppHttpError) => {
         this.loading = false;
         this.serverError = err.i18nKey ?? err.message;
       }
