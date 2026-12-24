@@ -161,7 +161,10 @@ export class MemberStatsEngine {
   smartInsights = computed<{ icon: string; key: string; params?: Record<string, unknown> }[]>(() => {
     const out: { icon: string; key: string; params?: Record<string, unknown> }[] = [];
     const since = this.daysSinceLastWorkout();
-    if (since != null && since >= 3) out.push({ icon: 'bolt', key: 'memberProfile.dash.insightComeback', params: { n: since } });
+    // Only nudge "come back" when there's no freeze-protected streak covering the gap —
+    // otherwise this contradicts the streak insight below (a rest-day-pass keeps the
+    // streak alive while daysSinceLastWorkout, which only counts real attendance, grows).
+    if (since != null && since >= 3 && this.currentStreak() === 0) out.push({ icon: 'bolt', key: 'memberProfile.dash.insightComeback', params: { n: since } });
 
     const remain = Math.max(0, this.monthlyTarget() - this.sessionsThisMonth());
     if (this.monthlyTarget() > 0) {
