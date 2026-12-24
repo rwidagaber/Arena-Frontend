@@ -8,7 +8,7 @@ import { MemberService } from '../../core/services/member.service';
 import { ProgressReportService, AttendanceRecord, ProgressSummaryDto, CreateProgressLogDto } from '../../core/services/progress-report.service';
 import { switchMap } from 'rxjs/operators';
 import type { GetProfileDto, UserSubscriptionDto } from '../../core/models/auth';
-import type { MemberProfile as MemberProfileModel, UpdateProfileDto, WorkoutSession } from '../../core/models/member';
+import type { MemberProfile as MemberProfileModel, UpdateProfileDto } from '../../core/models/member';
 import { DashboardSidebar, DashboardSection } from './dashboard-sidebar/dashboard-sidebar';
 import { MembershipSection } from './membership-section/membership-section';
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
@@ -138,32 +138,6 @@ export class MemberProfile implements OnInit {
   workoutPlan = signal<WorkoutPlanDto | null>(null);
   loadingWorkoutPlan = signal(false);
 
-  /** Heaviest working weights from the active plan: dedupe by exercise, keep the
-      heaviest set, sort desc, take the top 4. These are program working targets
-      (trainer-prescribed weights), NOT logged personal records. */
-  mainLifts = computed(() => {
-    const plan = this.workoutPlan();
-    type Lift = { name: string; weight: number; sets: number; reps: number; muscleGroup: string | null };
-    if (!plan?.days?.length) return [] as Lift[];
-    const best = new Map<string, Lift>();
-    for (const day of plan.days) {
-      for (const ex of day.exercises ?? []) {
-        const weight = ex.weight ?? 0;
-        if (weight <= 0) continue;
-        const name = (ex.exercise?.name ?? ex.name ?? '').trim();
-        if (!name) continue;
-        const key = name.toLowerCase();
-        const prev = best.get(key);
-        if (!prev || weight > prev.weight) {
-          best.set(key, { name, weight, sets: ex.sets, reps: ex.reps, muscleGroup: ex.muscleGroup ?? ex.exercise?.muscleGroup ?? null });
-        }
-      }
-    }
-    return [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, 4);
-  });
-
-  hasMainLifts = computed(() => this.mainLifts().length > 0);
-
   /** Today's suggested session from the active plan. The plan's days aren't
       bound to calendar weekdays, so we rotate through them by day-of-week to
       give a stable "today" suggestion. Returns null when there's no plan. */
@@ -181,9 +155,6 @@ export class MemberProfile implements OnInit {
       .slice(0, 3);
     return { dayName: day.dayName, count: exercises.length, muscles, preview };
   });
-
-  /** True when the member has already checked in today. */
-  trainedToday = computed(() => this.daysSinceLastWorkout() === 0);
 
   private readonly quoteCount = 18;
 
@@ -375,117 +346,6 @@ export class MemberProfile implements OnInit {
   });
 
   /* ════════════════════════════════════════════════════════════════
-     ARENA MOMENTUM — command-center hero (blended score: gym
-     consistency + body-measurement progress). Mirrors the Progress
-     Report's momentum gauge, but driven by attendance data.
-     ════════════════════════════════════════════════════════════════ */
-
-  /** Length of the semicircular dial arc (r = 84) — matches the SVG path in the template. */
-  protected readonly momentumArc = Math.PI * 84;
-
-  /** The scored components, computed in one place so the gauge and the
-   *  tap-to-reveal breakdown can never drift out of sync. */
-  private momentumParts = computed<{ key: string; points: number; params?: Record<string, unknown> }[]>(() => {
-    const parts: { key: string; points: number; params?: Record<string, unknown> }[] = [];
-
-    // — Gym consistency —
-    parts.push({
-      key: 'memberProfile.dash.ccBdStreak',
-      points: Math.min(16, this.currentStreak() * 2),
-      params: { n: this.currentStreak() },
-    });
-    parts.push({
-      key: 'memberProfile.dash.ccBdMonth',
-      points: Math.round((this.monthlyProgressPercent() / 100) * 12),
-      params: { n: this.sessionsThisMonth(), t: this.monthlyTarget() },
-    });
-    const since = this.daysSinceLastWorkout();
-    let recency = 0;
-    if (since != null) recency = since === 0 ? 8 : since === 1 ? 4 : since >= 4 ? -8 : since >= 2 ? -3 : 0;
-    parts.push({ key: 'memberProfile.dash.ccBdRecency', points: recency });
-    parts.push({
-      key: 'memberProfile.dash.ccBdWeek',
-      points: Math.max(-6, Math.min(6, this.weekComparison().change * 3)),
-    });
-
-    // — Body-measurement progress —
-    const w = this.profile()?.weight;
-    const t = this.profile()?.targetWeight;
-    const wantLighter = w != null && t != null ? w > t : true;
-    let body = 0;
-    const wc = this.weightChange();
-    if (wc) body += (wc < 0) === wantLighter ? 6 : -4;
-    const bf = this.bodyFatChange();
-    if (bf) body += bf < 0 ? 5 : -3;
-    const mm = this.muscleMassChange();
-    if (mm) body += mm > 0 ? 5 : -3;
-    parts.push({ key: 'memberProfile.dash.ccBdBody', points: body });
-
-    return parts;
-  });
-
-  /** 0–100 blended momentum score. Base 50 + the scored parts, clamped. */
-  momentumScore = computed(() => {
-    const raw = 50 + this.momentumParts().reduce((sum, p) => sum + p.points, 0);
-    return Math.max(5, Math.min(100, Math.round(raw)));
-  });
-
-  momentumTier = computed(() => {
-    const sc = this.momentumScore();
-    if (sc >= 80) return { key: 'progressReport.tierUnstoppable', cls: 'tier-unstoppable' };
-    if (sc >= 60) return { key: 'progressReport.tierOnFire', cls: 'tier-onfire' };
-    if (sc >= 40) return { key: 'progressReport.tierBuilding', cls: 'tier-building' };
-    return { key: 'progressReport.tierIgniting', cls: 'tier-igniting' };
-  });
-
-  momentumTrend = computed<'up' | 'down' | 'stable'>(() => {
-    const c = this.weekComparison().change;
-    return c > 0 ? 'up' : c < 0 ? 'down' : 'stable';
-  });
-
-  trendIcon(t: 'up' | 'down' | 'stable'): string {
-    return t === 'up' ? '▲' : t === 'down' ? '▼' : '→';
-  }
-
-  momentumArcOffset = computed(() => this.momentumArc * (1 - this.momentumScore() / 100));
-
-  /** Live status shown next to the gauge — reuses the progress-report badges. */
-  momentumMessage = computed<{ type: 'positive' | 'warning' | 'push' }>(() => {
-    if (this.streakAtRisk()) return { type: 'warning' };
-    if (this.momentumScore() >= 60) return { type: 'positive' };
-    return { type: 'push' };
-  });
-
-  /** Tap-to-reveal breakdown (base row + the scored parts). */
-  momentumOpen = signal(false);
-  toggleMomentum(): void { this.momentumOpen.update(v => !v); }
-  momentumBreakdown = computed(() => [
-    { key: 'memberProfile.dash.ccBdBase', points: 50 },
-    ...this.momentumParts(),
-  ]);
-
-  /* ── XP / level: earned from real workouts, best streak & unlocked badges ── */
-  private readonly XP_PER_LEVEL = 400;
-  xp = computed(() => {
-    const badges = this.streakMilestones().filter(m => m.unlocked).length
-      + this.workoutMilestones().filter(m => m.unlocked).length;
-    return this.totalWorkouts() * 60 + this.bestStreak() * 20 + badges * 50;
-  });
-  level = computed(() => Math.floor(this.xp() / this.XP_PER_LEVEL) + 1);
-  xpIntoLevel = computed(() => this.xp() % this.XP_PER_LEVEL);
-  xpForLevel = computed(() => this.XP_PER_LEVEL);
-  xpPct = computed(() => Math.round((this.xpIntoLevel() / this.XP_PER_LEVEL) * 100));
-  levelTitle = computed(() => {
-    const lv = this.level();
-    if (lv >= 11) return 'progressReport.levelLegend';
-    if (lv >= 9) return 'progressReport.levelChampion';
-    if (lv >= 7) return 'progressReport.levelWarrior';
-    if (lv >= 5) return 'progressReport.levelContender';
-    if (lv >= 3) return 'progressReport.levelChallenger';
-    return 'progressReport.levelRookie';
-  });
-
-  /* ════════════════════════════════════════════════════════════════
      AI COACH upsell card — shows the value the AI subscription unlocks.
      Blurred / locked for members on a basic (no-AI) plan or whose
      subscription is expired/absent; unlocked when the active plan hasAI.
@@ -603,23 +463,6 @@ export class MemberProfile implements OnInit {
   });
   weeklyGoalMet = computed(() => this.weeklySessionCount() >= this.weeklyTarget());
 
-  // ── #5 Personal records (from attendance + progress logs) ──
-  personalRecords = computed(() => {
-    const days = this.attendanceDays();
-    const monthCounts = new Map<string, number>();
-    for (const d of days) {
-      const k = `${d.getFullYear()}-${d.getMonth()}`;
-      monthCounts.set(k, (monthCounts.get(k) ?? 0) + 1);
-    }
-    const bestMonth = monthCounts.size ? Math.max(...monthCounts.values()) : 0;
-    const weights = this.weightLogData().map(d => d.weight);
-    return {
-      bestStreak: this.bestStreak(),
-      bestMonth,
-      lowestWeight: weights.length ? Math.min(...weights) : null,
-    };
-  });
-
   // ── #6 Goal ETA: project when target weight is reached at current pace ──
   goalEta = computed<{ reached: boolean; date: Date | null }>(() => {
     const data = this.weightLogData(); // ascending by date
@@ -655,14 +498,6 @@ export class MemberProfile implements OnInit {
     return { key: 'memberProfile.dash.nudgeStart' };
   });
 
-  // ── #4 Smart rebooking: suggest the member's usual training day ──
-  rebookSuggestion = computed(() => {
-    if (this.nextSession()) return null;          // already has something booked
-    const mad = this.mostActiveDay();
-    if (!mad) return null;
-    return { dayKey: mad.nameKey };
-  });
-
   sessionsThisMonth = computed(() => {
     // Real check-ins logged this calendar month — the true "sessions this month".
     const dates = this.getDatesFromAttendance(this.attendances());
@@ -683,23 +518,6 @@ export class MemberProfile implements OnInit {
     return this.getDatesFromAttendance(this.attendances()).length;
   });
 
-  // Recent gym visits (from real attendance/check-in data) shaped as workout sessions
-  recentWorkouts = computed<WorkoutSession[]>(() => {
-    return this.attendances()
-      .filter(a => a.checkInTime)
-      .slice()
-      .sort((a, b) => new Date(b.checkInTime!).getTime() - new Date(a.checkInTime!).getTime())
-      .slice(0, 6)
-      .map(a => ({
-        id: a.id,
-        name: 'memberProfile.dash.gymSession',
-        date: a.checkInTime!,
-        durationMinutes: 0,
-        caloriesBurned: 0,
-        type: 'Check-in',
-      }));
-  });
-
   currentStreak = computed(() => {
     const dates = this.streakDays().sort((a, b) => b.getTime() - a.getTime());
     if (!dates.length) return 0;
@@ -712,147 +530,6 @@ export class MemberProfile implements OnInit {
       checkDate.setDate(checkDate.getDate() - 1);
     }
     return streak;
-  });
-
-  calendarDays = computed(() => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth();
-    const firstDay = new Date(year, month, 1).getDay();
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const today = now.getDate();
-
-    const bookedDates = this.getDatesFromAttendance(this.attendances())
-      .filter(d => d.getFullYear() === year && d.getMonth() === month)
-      .map(d => d.getDate());
-    const booked = [...new Set(bookedDates)];
-
-    const days: { day: number; isToday: boolean; booked: boolean }[] = [];
-    for (let i = 0; i < firstDay; i++) {
-      days.push({ day: 0, isToday: false, booked: false });
-    }
-    for (let d = 1; d <= daysInMonth; d++) {
-      days.push({ day: d, isToday: d === today, booked: booked.includes(d) });
-    }
-    return days;
-  });
-
-  sparklineData = computed(() => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth();
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const bookedDates = this.getDatesFromAttendance(this.attendances())
-      .filter(d => d.getFullYear() === year && d.getMonth() === month)
-      .map(d => d.getDate());
-
-    const daily: number[] = [];
-    for (let d = 1; d <= daysInMonth; d++) {
-      daily.push(bookedDates.includes(d) ? 1 : 0);
-    }
-    return daily;
-  });
-
-  /** Rolling average of the daily 0/1 attendance so the sparkline reads as
-   *  gentle waves instead of sharp single-day spikes. */
-  sparklineSmoothed = computed(() => this.movingAverage(this.sparklineData(), 3));
-
-  sparklinePath = computed(() => {
-    const data = this.sparklineSmoothed();
-    const w = 120;
-    const h = 36;
-    const count = data.length;
-    if (count === 0) return '';
-    const stepX = w / (count - 1 || 1);
-    const max = Math.max(...data, 0.0001);
-    const pts = data.map((v, i) => ({
-      x: i * stepX,
-      y: h - (v / max) * (h - 6) - 3,
-    }));
-    return this.smoothPath(pts);
-  });
-
-  /** Area-fill variant: the line closed down to the baseline so the gradient
-   *  fills the region under the curve (not a stray auto-closed shape). */
-  sparklineAreaPath = computed(() => {
-    const line = this.sparklinePath();
-    return line ? `${line} L120,36 L0,36 Z` : '';
-  });
-
-  sparklineDotData = computed(() => {
-    const raw = this.sparklineData();
-    const smoothed = this.sparklineSmoothed();
-    const w = 120;
-    const h = 36;
-    const count = raw.length;
-    if (count === 0) return [];
-    const stepX = w / (count - 1 || 1);
-    const max = Math.max(...smoothed, 0.0001);
-    // Mark the days actually trained, but sit each dot on the smoothed curve.
-    return raw.reduce<{x: number; y: number}[]>((acc, v, i) => {
-      if (v > 0) {
-        const x = i * stepX;
-        const y = h - (smoothed[i] / max) * (h - 6) - 3;
-        acc.push({ x: +x.toFixed(1), y: +y.toFixed(1) });
-      }
-      return acc;
-    }, []);
-  });
-
-  /** Centred moving average over ±radius samples — turns spiky series into
-   *  flowing waves while keeping the same number of points. */
-  private movingAverage(data: number[], radius: number): number[] {
-    const n = data.length;
-    return data.map((_, i) => {
-      let sum = 0, cnt = 0;
-      for (let j = Math.max(0, i - radius); j <= Math.min(n - 1, i + radius); j++) {
-        sum += data[j];
-        cnt++;
-      }
-      return cnt ? sum / cnt : 0;
-    });
-  }
-
-  private smoothPath(pts: {x: number; y: number}[]): string {
-    const n = pts.length;
-    if (n === 0) return '';
-    if (n === 1) return `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
-    let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
-    for (let i = 0; i < n - 1; i++) {
-      const p0 = pts[Math.max(i - 1, 0)];
-      const p1 = pts[i];
-      const p2 = pts[i + 1];
-      const p3 = pts[Math.min(i + 2, n - 1)];
-      // Clamp the control points' Y within the segment's own range so the curve
-      // never overshoots above the peak or dips below the baseline — otherwise
-      // sharp 0↔1 attendance spikes produce ugly waves that bulge past the data.
-      const loY = Math.min(p1.y, p2.y);
-      const hiY = Math.max(p1.y, p2.y);
-      const clampY = (v: number) => Math.max(loY, Math.min(hiY, v));
-      const cp1x = p1.x + (p2.x - p0.x) / 6;
-      const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
-      const cp2x = p2.x - (p3.x - p1.x) / 6;
-      const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
-      d += `C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
-    }
-    return d;
-  }
-
-  private readonly dayKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-
-  mostActiveDay = computed(() => {
-    const dates = this.getDatesFromAttendance(this.attendances());
-    if (!dates.length) return null;
-    const dayCounts = [0, 0, 0, 0, 0, 0, 0];
-    for (const d of dates) {
-      dayCounts[d.getDay()]++;
-    }
-    const maxIdx = dayCounts.indexOf(Math.max(...dayCounts));
-    // Most recent calendar date that falls on the peak weekday
-    const peakDate = dates
-      .filter(d => d.getDay() === maxIdx)
-      .sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
-    return { nameKey: `memberProfile.dash.daysFull.${this.dayKeys[maxIdx]}`, date: peakDate };
   });
 
   weeklyActivity = computed(() => {
@@ -905,17 +582,6 @@ export class MemberProfile implements OnInit {
     return { thisWeek, lastWeek, change: thisWeek - lastWeek };
   });
 
-  membershipProgress = computed(() => {
-    const sub = this.profile()?.activeSubscription;
-    if (!sub?.startDate || !sub?.endDate) return 0;
-    const start = new Date(sub.startDate).getTime();
-    const end = new Date(sub.endDate).getTime();
-    const now = Date.now();
-    if (now >= end) return 100;
-    if (now <= start) return 0;
-    return Math.round(((now - start) / (end - start)) * 100);
-  });
-
   sessionsCompleted = computed(() => {
     const s = this.sessionsThisMonth();
     if (s === 0) return { key: 'memberProfile.dash.sessionsNone', n: s };
@@ -951,60 +617,12 @@ export class MemberProfile implements OnInit {
     return Math.floor((this.startOfDay(new Date()) - last.getTime()) / 86400000);
   });
 
-  bestStreak = computed(() => {
-    const dates = this.getDatesFromAttendance(this.attendances()).sort((a, b) => b.getTime() - a.getTime());
-    if (!dates.length) return 0;
-    const allDates = [...new Set(dates.map(d => d.getTime()))].sort((a, b) => b - a);
-    let best = 0, current = 1;
-    for (let i = 1; i < allDates.length; i++) {
-      const diff = (allDates[i - 1] - allDates[i]) / 86400000;
-      if (diff === 1) { current++; } else { best = Math.max(best, current); current = 1; }
-    }
-    return Math.max(best, current);
-  });
-
-  weekdayDistribution = computed(() => {
-    const dates = this.getDatesFromAttendance(this.attendances());
-    const counts = [0, 0, 0, 0, 0, 0, 0];
-    const keys = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-    for (const d of dates) {
-      const idx = d.getDay();
-      counts[idx === 0 ? 6 : idx - 1]++;
-    }
-    const max = Math.max(...counts, 1);
-    return keys.map((k, i) => ({ labelKey: `memberProfile.dash.days.${k}`, count: counts[i], pct: (counts[i] / max) * 100 }));
-  });
-
   weightLogData = computed(() => {
     const logs = this.progressSummary()?.logs ?? [];
     return logs
       .map(l => ({ date: new Date(l.loggedAt), weight: l.weight }))
       .sort((a, b) => a.date.getTime() - b.date.getTime());
   });
-
-  weightTrendPath = computed(() => {
-    const data = this.weightLogData();
-    if (data.length < 2) return '';
-    const w = 120, h = 32;
-    const weights = data.map(d => d.weight);
-    const min = Math.min(...weights);
-    const max = Math.max(...weights);
-    const range = max - min || 1;
-    const stepX = data.length > 1 ? w / (data.length - 1) : w;
-    const pts = data.map((d, i) => ({
-      x: i * stepX,
-      y: h - ((d.weight - min) / range) * (h - 4) - 2,
-    }));
-    return this.smoothPath(pts);
-  });
-
-  /** Area-fill variant of the weight trend, closed to its baseline (h = 32). */
-  weightTrendAreaPath = computed(() => {
-    const line = this.weightTrendPath();
-    return line ? `${line} L120,32 L0,32 Z` : '';
-  });
-
-  hasProgressLogs = computed(() => this.weightLogData().length >= 2);
 
   /** Midnight (local) of the given date — single source of truth for day math. */
   private startOfDay(d: Date): number {
@@ -1187,30 +805,6 @@ export class MemberProfile implements OnInit {
     });
   }
 
-  onEditImageSelected(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      this.editError.set('Please choose an image file.');
-      return;
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      this.editError.set('Image is too large (max 2MB).');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      this.editImage.set(reader.result as string);
-      this.editError.set(null);
-    };
-    reader.readAsDataURL(file);
-  }
-
-  removeEditImage(): void {
-    this.editImage.set(null);
-  }
-
   closeEdit(): void {
     if (this.savingEdit()) return;
     this.isEditing.set(false);
@@ -1321,7 +915,6 @@ export class MemberProfile implements OnInit {
     round: i % 3 === 0,
   }));
 
-  openCelebration(): void { this.showCelebration.set(true); }
   closeCelebration(): void { this.showCelebration.set(false); }
 
   /** Confetti only for celebratory tiers (3+ day streak), so a 0/1-day
@@ -1404,20 +997,6 @@ export class MemberProfile implements OnInit {
     if (this.achievementUnlock()) { this.closeAchievement(); return; }
     if (this.showCelebration()) { this.closeCelebration(); return; }
     if (this.isEditing()) { this.closeEdit(); return; }
-  }
-
-  onImageSelected(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    if (!input.files?.length) return;
-    const file = input.files[0];
-    const reader = new FileReader();
-    reader.onload = () => {
-      const p = this.profile();
-      if (p && reader.result) {
-        this.profile.set({ ...p, profileImage: reader.result as string });
-      }
-    };
-    reader.readAsDataURL(file);
   }
 
   // ════════ Settings ════════
