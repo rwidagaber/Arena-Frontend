@@ -1,19 +1,15 @@
 import { Component, computed, inject, input, OnInit, signal, effect, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { NutritionService } from '../../../core/services/nutrition';
-import {
-  NutritionPlanDto,
-  MealDto,
-  MealImageAnalysisDto,
-  DailyNutritionSummaryDto,
-  MealLogResponseDto,
-} from '../../../core/models/nutrition';
+import { NutritionPlanDto, MealDto } from '../../../core/models/nutrition';
 import { ThemeService } from '../../../core/services/themeservice';
 type View = 'plans' | 'plan-detail' | 'meal-detail';
 import { TranslationService } from '../../../core/services/translation.service';
 import { TranslateModule } from '@ngx-translate/core';
 import { catchError, of } from 'rxjs';
 import { DailyNutritionSummary } from '../daily-nutrition-summary/daily-nutrition-summary';
+import { getMealTypeColor, translateMealType } from './nutrition-meal-type.util';
+import { MealImageAnalysisEngine } from './meal-image-analysis.engine';
 
 @Component({
   selector: 'app-nutritionplan',
@@ -38,24 +34,24 @@ export class Nutritionplan implements OnInit, OnDestroy {
   error          = signal<string | null>(null);
   view           = signal<View>('plans');
 
-  // ── AI Meal Analysis ──────────────────────────────────────────────────────────
-  selectedMealImage    = signal<File | null>(null);
-  mealImagePreview     = signal<string | null>(null);
-  mealAnalysis         = signal<MealImageAnalysisDto | null>(null);
-  mealAnalysisLoading  = signal(false);
-  mealAnalysisError    = signal<string | null>(null);
-  lastLoggedMeal       = signal<MealLogResponseDto | null>(null);
-  mealUndoLoading      = signal(false);
+  // ── AI Meal Analysis / Daily Calorie Tracking ────────────────────────────────
+  private mealAnalysisEngine = new MealImageAnalysisEngine({
+    nutritionService: this.nutritionService,
+    translate: (key) => this.t.translate(key),
+  });
+  dailySummary         = this.mealAnalysisEngine.dailySummary;
+  todayMealLogs        = this.mealAnalysisEngine.todayMealLogs;
+  dailyMealCount       = this.mealAnalysisEngine.dailyMealCount;
+  selectedMealImage    = this.mealAnalysisEngine.selectedMealImage;
+  mealImagePreview     = this.mealAnalysisEngine.mealImagePreview;
+  mealAnalysis         = this.mealAnalysisEngine.mealAnalysis;
+  mealAnalysisLoading  = this.mealAnalysisEngine.mealAnalysisLoading;
+  mealAnalysisError    = this.mealAnalysisEngine.mealAnalysisError;
+  lastLoggedMeal       = this.mealAnalysisEngine.lastLoggedMeal;
+  mealUndoLoading      = this.mealAnalysisEngine.mealUndoLoading;
 
-  // ── Daily Calorie Tracking ────────────────────────────────────────────────────
-  dailySummary       = signal<DailyNutritionSummaryDto | null>(null);
-  activePlan         = computed(() => this.allPlans().find(p => p.isActive) ?? null);
-  activePlanCount    = computed(() => this.allPlans().filter(p => p.isActive).length);
-
-  // Track meals logged during this session for the Today's Meals section
-  todayMealLogs = signal<MealLogResponseDto[]>([]);
-
-  dailyMealCount = computed(() => this.todayMealLogs().length);
+  activePlan      = computed(() => this.allPlans().find(p => p.isActive) ?? null);
+  activePlanCount = computed(() => this.allPlans().filter(p => p.isActive).length);
 
   /** آخر plan في الـ array = أحدث plan اتضاف */
   latestPlanId = computed(() => {
@@ -222,10 +218,7 @@ export class Nutritionplan implements OnInit, OnDestroy {
   }
 
   loadDailySummary(): void {
-    this.nutritionService.getDailySummary().subscribe({
-      next:  (summary) => this.dailySummary.set(summary),
-      error: ()        => this.dailySummary.set(null),
-    });
+    this.mealAnalysisEngine.loadDailySummary();
   }
 
   // ── Toggle Active Plan ────────────────────────────────────────────────────────
@@ -273,132 +266,32 @@ export class Nutritionplan implements OnInit, OnDestroy {
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────────
-  /**
-   * Canonical meal-type token from a value the AI may have stored in English or
-   * Arabic (plans are written in whatever language the member spoke). Colour and
-   * label both key off this so the page renders in the current UI language.
-   */
-  private normalizeMealType(type: string): string | null {
-    const t = (type ?? '').toLowerCase().trim();
-    if (!t) return null;
-    const has = (...terms: string[]) => terms.some(term => t.includes(term));
-    if (has('breakfast', 'فطار', 'فطور', 'إفطار', 'افطار', 'ريوق')) return 'breakfast';
-    if (has('lunch', 'غداء', 'غدا'))                                return 'lunch';
-    if (has('dinner', 'عشاء', 'عشا'))                               return 'dinner';
-    if (has('snack', 'سناك', 'وجبة خفيفة', 'خفيفة'))               return 'snack';
-    return null;
-  }
-
   getMealTypeColor(type: string): string {
-    switch (this.normalizeMealType(type)) {
-      case 'breakfast': return 'meal-breakfast';
-      case 'lunch':     return 'meal-lunch';
-      case 'dinner':    return 'meal-dinner';
-      default:          return 'meal-snack';
-    }
+    return getMealTypeColor(type);
   }
-
-  private readonly mealTypeKeyMap: Record<string, string> = {
-    breakfast: 'nutrition.breakfast',
-    lunch:     'nutrition.lunch',
-    dinner:    'nutrition.dinner',
-    snack:     'nutrition.snack',
-  };
 
   translateMealType(type: string): string {
-    if (!type) return type;
-    const token = this.normalizeMealType(type);
-    return token ? this.t.translate(this.mealTypeKeyMap[token]) : type;
+    return translateMealType(type, (key) => this.t.translate(key));
   }
 
   // ── AI Meal Analysis ──────────────────────────────────────────────────────────
   onMealImageSelected(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    const file  = input.files?.[0] ?? null;
-    this.mealAnalysis.set(null);
-    this.mealAnalysisError.set(null);
-    this.selectedMealImage.set(file);
-    const oldPreview = this.mealImagePreview();
-    if (oldPreview) URL.revokeObjectURL(oldPreview);
-    if (!file) { this.mealImagePreview.set(null); return; }
-    if (!file.type.startsWith('image/')) {
-      this.mealImagePreview.set(null);
-      this.selectedMealImage.set(null);
-      this.mealAnalysisError.set(this.t.translate('nutrition.mealImageInvalid'));
-      return;
-    }
-    this.mealImagePreview.set(URL.createObjectURL(file));
+    this.mealAnalysisEngine.onMealImageSelected(event);
   }
 
   analyzeSelectedMealImage(): void {
-    const file = this.selectedMealImage();
-    if (!file || this.mealAnalysisLoading()) return;
-    this.mealAnalysisLoading.set(true);
-    this.mealAnalysisError.set(null);
-    this.nutritionService.analyzeAndLogMeal(file).subscribe({
-      next: (result) => {
-        this.mealAnalysis.set(result.analysis);
-        this.lastLoggedMeal.set(result.loggedMeal ?? null);
-        if (result.loggedMeal) {
-          this.todayMealLogs.update(logs => [...logs, result.loggedMeal!]);
-        }
-        if (result.dailySummary) {
-          this.dailySummary.set(result.dailySummary);
-        } else {
-          this.loadDailySummary();
-        }
-        this.mealAnalysisLoading.set(false);
-      },
-      error: (error) => {
-        const message = error?.message
-          ? error.message
-          : typeof error?.error === 'string'
-          ? error.error
-          : this.t.translate('nutrition.mealImageError');
-        this.mealAnalysisError.set(message);
-        this.mealAnalysisLoading.set(false);
-      },
-    });
+    this.mealAnalysisEngine.analyzeSelectedMealImage();
   }
 
   undoLastMeal(): void {
-    const logged = this.lastLoggedMeal();
-    if (!logged || this.mealUndoLoading()) return;
-    this.mealUndoLoading.set(true);
-    this.nutritionService.deleteMealLog(logged.id).subscribe({
-      next: (summary) => {
-        this.dailySummary.set(summary);
-        // Remove the undone meal from the today logs
-        this.todayMealLogs.update(logs => logs.filter(l => l.id !== logged.id));
-        this.lastLoggedMeal.set(null);
-        this.mealAnalysis.set(null);
-        this.mealUndoLoading.set(false);
-      },
-      error: (error) => {
-        const message = error?.message
-          ? error.message
-          : typeof error?.error === 'string'
-          ? error.error
-          : this.t.translate('nutrition.mealImageError');
-        this.mealAnalysisError.set(message);
-        this.mealUndoLoading.set(false);
-      },
-    });
+    this.mealAnalysisEngine.undoLastMeal();
   }
 
   clearMealImageAnalysis(fileInput?: HTMLInputElement): void {
-    const oldPreview = this.mealImagePreview();
-    if (oldPreview) URL.revokeObjectURL(oldPreview);
-    this.selectedMealImage.set(null);
-    this.mealImagePreview.set(null);
-    this.mealAnalysis.set(null);
-    this.mealAnalysisError.set(null);
-    this.lastLoggedMeal.set(null);
-    if (fileInput) fileInput.value = '';
+    this.mealAnalysisEngine.clearMealImageAnalysis(fileInput);
   }
 
   ngOnDestroy(): void {
-    const preview = this.mealImagePreview();
-    if (preview) URL.revokeObjectURL(preview);
+    this.mealAnalysisEngine.destroy();
   }
 }
