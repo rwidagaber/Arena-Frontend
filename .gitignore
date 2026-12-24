@@ -1,0 +1,17 @@
+# Visual Studio / IDE
+.vs/
+.idea/
+*.iml
+
+# Angular build output and local dev artifacts, wherever they land
+dist/
+.angular/
+*.log
+
+# Local scratch / debug tools
+scratch/
+**/scratch/
+
+# Environment files
+.env
+.env.local

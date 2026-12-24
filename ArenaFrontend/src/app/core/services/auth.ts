@@ -8,7 +8,6 @@ import {
   ChangePasswordDto,
   ForgotPasswordDto,
   GetProfileDto,
-  RefreshTokenDto,
   ResetPasswordDto,
   UserLoginDto,
   UserRegisterDto,
@@ -17,9 +16,14 @@ import {
 
 const BASE = `${environment.apiUrl}/auth`;
 
+// The access/refresh JWTs themselves never touch this storage (or any JS) anymore -
+// they live in httpOnly cookies the backend sets on login/refresh and reads back
+// automatically (see AuthController.SetAuthCookies on the backend). What's kept
+// here is just the CSRF nonce the backend hands back in the response body (needed
+// client-side specifically because it's useless to an attacker without also having
+// the httpOnly cookie - see the backend's CSRF middleware) and cached profile info.
 const KEYS = {
-  access: 'arena_access_token',
-  refresh: 'arena_refresh_token',
+  csrf: 'arena_csrf',
   user: 'arena_user',
   subscribed: 'arena_subscribed',
 } as const;
@@ -38,13 +42,13 @@ export class AuthService {
     if (!current) return;
     const updated = { ...current, ...patch };
     this._user$.next(updated);
-    const storage = localStorage.getItem(KEYS.access) ? localStorage : sessionStorage;
+    const storage = localStorage.getItem(KEYS.csrf) ? localStorage : sessionStorage;
     storage.setItem(KEYS.user, JSON.stringify(updated));
   }
 
   get isLoggedIn(): boolean {
-    return !!localStorage.getItem(KEYS.access) ||
-      !!sessionStorage.getItem(KEYS.access);
+    return !!localStorage.getItem(KEYS.csrf) ||
+      !!sessionStorage.getItem(KEYS.csrf);
   }
 
   get isSubscribed(): boolean {
@@ -52,12 +56,9 @@ export class AuthService {
       sessionStorage.getItem(KEYS.subscribed) === 'true';
   }
 
-  get accessToken(): string | null {
-    return localStorage.getItem(KEYS.access) ?? sessionStorage.getItem(KEYS.access);
-  }
-
-  get refreshToken(): string | null {
-    return localStorage.getItem(KEYS.refresh) ?? sessionStorage.getItem(KEYS.refresh);
+  /** The double-submit CSRF value to echo back as the X-CSRF-Token header. */
+  get csrfToken(): string | null {
+    return localStorage.getItem(KEYS.csrf) ?? sessionStorage.getItem(KEYS.csrf);
   }
 
   get userRole(): string | null {
@@ -94,15 +95,12 @@ export class AuthService {
     );
   }
 
+  /** No body: the refresh/access tokens the backend needs are already in the
+   *  httpOnly cookies it set on login, and it reads them back from there. */
   refresh(): Observable<AuthResponseDto> {
-    const dto: RefreshTokenDto = {
-      accessToken: this.accessToken ?? '',
-      refreshToken: this.refreshToken ?? ''
-    };
-
-    return this.http.post<AuthResponseDto>(`${BASE}/refresh`, dto).pipe(
+    return this.http.post<AuthResponseDto>(`${BASE}/refresh`, {}).pipe(
       tap(res => {
-        const isUsingLocal = !!localStorage.getItem(KEYS.access);
+        const isUsingLocal = !!localStorage.getItem(KEYS.csrf);
         this._persist(res, isUsingLocal);
       }),
       catchError(err => {
@@ -158,7 +156,7 @@ export class AuthService {
         };
 
         this._user$.next(updatedUser);
-        const storage = localStorage.getItem(KEYS.access) ? localStorage : sessionStorage;
+        const storage = localStorage.getItem(KEYS.csrf) ? localStorage : sessionStorage;
         storage.setItem(KEYS.user, JSON.stringify(updatedUser));
         storage.setItem(KEYS.subscribed, String(isSubscribed));
       }),
@@ -231,8 +229,7 @@ export class AuthService {
     const current = (this._user$.value ?? {}) as Record<string, unknown>;
     const isSubscribed = res.isSubscribed ?? (current['isSubscribed'] as boolean | undefined) ?? false;
 
-    storage.setItem(KEYS.access, res.accessToken);
-    storage.setItem(KEYS.refresh, res.refreshToken);
+    storage.setItem(KEYS.csrf, res.csrfToken);
     storage.setItem(KEYS.subscribed, String(isSubscribed));
 
     const user = {

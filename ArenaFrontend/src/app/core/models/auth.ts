@@ -30,11 +30,6 @@ export interface UserLoginDto {
   RememberMe: boolean;
 }
 
-export interface RefreshTokenDto {
-  accessToken: string;
-  refreshToken: string;
-}
-
 export interface ChangePasswordDto {
   oldPassword: string;
   newPassword: string;
@@ -58,8 +53,8 @@ export interface ResetPasswordDto {
 
 // Combined main & dev properties cleanly
 export interface AuthResponseDto {
-  accessToken: string;
-  refreshToken: string;
+  // Access/refresh JWTs are httpOnly cookies now - never present in this body.
+  csrfToken: string;
   expiresAt: string;
   role: string;
    memberProfileId?: string;

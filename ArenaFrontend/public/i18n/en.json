@@ -139,6 +139,7 @@
     "emailPlaceholder": "Enter your email",
     "subscribe": "Subscribe",
     "subscribedMsg": "You're in! Welcome to the Arena.",
+    "subscribeError": "Something went wrong. Please try again.",
     "emailErrorMsg": "Please enter a valid email address.",
     "followUs": "Follow us",
     "openNow": "Open now",
