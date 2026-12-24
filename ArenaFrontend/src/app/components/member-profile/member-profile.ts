@@ -27,6 +27,7 @@ import type { BookingDto } from '../../core/models/booking';
 import { AccountEditModal } from './account-edit-modal/account-edit-modal';
 import { ChangePasswordModal } from './change-password-modal/change-password-modal';
 import { DeleteAccountModal } from './delete-account-modal/delete-account-modal';
+import { StreakFreezeService, StreakFreezeStatus } from '../../core/services/streak-freeze.service';
 
 
 function mapAuthToProfile(dto: GetProfileDto): MemberProfileModel {
@@ -80,6 +81,7 @@ export class MemberProfile implements OnInit {
   private progressService = inject(ProgressReportService);
   private bookingService = inject(BookingService);
   private workoutSvc = inject(WorkoutService);
+  private streakFreezeService = inject(StreakFreezeService);
   private router = inject(Router);
   private route = inject(ActivatedRoute);
   private themeService = inject(ThemeService);
@@ -542,49 +544,31 @@ export class MemberProfile implements OnInit {
      All derived from existing attendance / progress / booking signals.
      ════════════════════════════════════════════════════════════════ */
 
-  // ── Rest-day freeze (weekly allowance scales with training volume, localStorage) ──
+  // ── Rest-day freeze (weekly allowance scales with training volume, backend-tracked) ──
+  private streakFreezeStatus = signal<StreakFreezeStatus | null>(null);
   /** One weekly pass per 3 sessions attended this month (12/month → 4/week), clamped 1–7. */
-  restPassAllowance = computed(() =>
-    Math.max(1, Math.min(7, Math.round(this.sessionsThisMonth() / 3))));
-  private freezeKeyFor(d = new Date()): string {
-    const monday = new Date(this.startOfDay(d));
-    const dow = monday.getDay();
-    monday.setDate(monday.getDate() - (dow === 0 ? 6 : dow - 1));
-    return `arena_freeze_${monday.getFullYear()}-${monday.getMonth()}-${monday.getDate()}`;
-  }
-  frozenDates = signal<number[]>(this.loadFrozenDates());
-  private loadFrozenDates(): number[] {
-    try {
-      const raw = localStorage.getItem(this.freezeKeyFor());
-      const arr = raw ? JSON.parse(raw) : [];
-      return Array.isArray(arr) ? arr : [];
-    } catch { return []; }
-  }
-  /** Frozen dates across ALL stored weeks — the check-in calendar looks back 5 weeks. */
-  allFrozenDates = signal<number[]>(this.loadAllFrozenDates());
-  private loadAllFrozenDates(): number[] {
-    const out: number[] = [];
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (!key?.startsWith('arena_freeze_')) continue;
-        const arr = JSON.parse(localStorage.getItem(key) ?? '[]');
-        if (Array.isArray(arr)) out.push(...arr.filter((v): v is number => typeof v === 'number'));
-      }
-    } catch { /* ignore */ }
-    return out;
-  }
+  restPassAllowance = computed(() => this.streakFreezeStatus()?.weeklyAllowance ?? 1);
+  frozenDates = computed(() =>
+    (this.streakFreezeStatus()?.frozenDates ?? []).map(d => this.startOfDay(new Date(d))));
+  /** Frozen dates across the lookback window — the check-in calendar looks back 5 weeks. */
+  allFrozenDates = computed(() =>
+    (this.streakFreezeStatus()?.allFrozenDates ?? []).map(d => this.startOfDay(new Date(d))));
   /** Passes left this week out of the volume-based weekly allowance. */
-  freezesLeft = computed(() =>
-    Math.max(0, this.restPassAllowance() - this.frozenDates().length));
-  freezeAvailable = computed(() => this.freezesLeft() > 0);
-  frozenToday = computed(() => this.frozenDates().includes(this.startOfDay(new Date())));
+  freezesLeft = computed(() => this.streakFreezeStatus()?.freezesLeft ?? 0);
+  freezeAvailable = computed(() => this.streakFreezeStatus()?.freezeAvailable ?? false);
+  frozenToday = computed(() => this.streakFreezeStatus()?.frozenToday ?? false);
+  private loadStreakFreezeStatus(): void {
+    this.streakFreezeService.getStatus().pipe(
+      catchError(() => of(null))
+    ).subscribe(status => this.streakFreezeStatus.set(status));
+  }
   useFreeze(): void {
     if (!this.freezeAvailable() || this.frozenToday()) return;
-    const next = [...this.frozenDates(), this.startOfDay(new Date())];
-    this.frozenDates.set(next);
-    try { localStorage.setItem(this.freezeKeyFor(), JSON.stringify(next)); } catch { /* ignore */ }
-    this.allFrozenDates.set(this.loadAllFrozenDates());
+    this.streakFreezeService.useFreeze().pipe(
+      catchError(() => of(null))
+    ).subscribe(status => {
+      if (status) this.streakFreezeStatus.set(status);
+    });
   }
 
   /** Check-in days plus any frozen (rest-day-pass) days — used for streak math only. */
@@ -1569,6 +1553,7 @@ export class MemberProfile implements OnInit {
       this.loadSubscriptions(data.memberProfileId);
       this.loadBookings(data.memberProfileId || data.id || '');
       this.loadWorkoutPlan();
+      this.loadStreakFreezeStatus();
       const memberProfileId = data.memberProfileId || data.id || '';
       if (!memberProfileId) {
         this.statsLoading.set(false);
