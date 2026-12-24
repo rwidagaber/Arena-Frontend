@@ -4,6 +4,7 @@ import { TranslateModule } from '@ngx-translate/core';
 import { TranslationService } from '../../core/services/translation.service';
 import { FormBuilder, FormGroup, Validators, ReactiveFormsModule } from '@angular/forms';
 import emailjs from '@emailjs/browser';
+import { environment } from '../../../environments/environment';
 
 @Component({
   selector: 'app-contact',
@@ -39,16 +40,8 @@ export class Contact {
   }
 
   async onSubmit() {
-    console.log('onSubmit called. Form valid?', this.contactForm.valid, 'Errors:', this.contactForm.errors, this.contactForm.value);
-
     if (this.contactForm.invalid) {
       this.contactForm.markAllAsTouched();
-      console.log('Form is INVALID, stopping here. Field errors:',
-        Object.keys(this.contactForm.controls).reduce((acc, key) => {
-          acc[key] = this.contactForm.get(key)?.errors;
-          return acc;
-        }, {} as any)
-      );
       return;
     }
 
@@ -58,15 +51,15 @@ export class Contact {
 
     try {
       await emailjs.send(
-        'service_zv7xueg',
-        'template_61h842k',
+        environment.emailjs.serviceId,
+        environment.emailjs.templateId,
         {
           name:    this.contactForm.value.name,
           email:   this.contactForm.value.email,
           phone:   this.contactForm.value.phone,
           message: this.contactForm.value.message,
         },
-        'N37RZErd5D_JtcAIh'
+        environment.emailjs.publicKey
       );
       this.sendSuccess.set(true);
       this.contactForm.reset();
