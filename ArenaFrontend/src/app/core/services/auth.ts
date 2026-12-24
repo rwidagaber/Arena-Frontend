@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { BehaviorSubject, Observable, tap, catchError, throwError, switchMap } from 'rxjs';
 import { environment } from '../../../environments/environment';
@@ -15,6 +15,15 @@ import {
 } from '../models/auth';
 
 const BASE = `${environment.apiUrl}/auth`;
+
+/** What's actually cached client-side: a partial profile merged with the
+ *  frontend-only flags (role/isSubscribed/isGoogleUser) that every persist
+ *  path derives and carries forward, which don't exist on GetProfileDto itself. */
+interface CachedUser extends Partial<GetProfileDto> {
+  role: string;
+  isSubscribed: boolean;
+  isGoogleUser: boolean;
+}
 
 // The access/refresh JWTs themselves never touch this storage (or any JS) anymore -
 // they live in httpOnly cookies the backend sets on login/refresh and reads back
@@ -33,7 +42,7 @@ export class AuthService {
   private http = inject(HttpClient);
   private router = inject(Router);
 
-  private _user$ = new BehaviorSubject<any | null>(this._loadUser());
+  private _user$ = new BehaviorSubject<CachedUser | null>(this._loadUser());
   readonly currentUser$ = this._user$.asObservable();
 
   /** Merge a partial update into the cached current user (e.g. a new profile image). */
@@ -138,20 +147,20 @@ export class AuthService {
         const isSubscribed = !!profile.activeSubscription;
         const frontendRole = isSubscribed ? 'Member' : 'User';
 
-        // ✅ جيب الـ current user عشان تحتفظ بالـ flags
         const currentUser = this._user$.value;
 
-        const updatedUser = {
-          // ✅ merge بدل الاستبدال: أي حقل مش راجع في /me (زي الصورة)
-          // يتحافظ عليه من اليوزر الحالي بدل ما يتمسح ويرمش في الـ UI.
+        const updatedUser: CachedUser = {
+          // Merge rather than replace: any field /me doesn't return (e.g. the
+          // profile image) stays from the current cached user instead of
+          // getting wiped and flickering in the UI until the next refetch.
           ...(currentUser ?? {}),
           ...profile,
           role: frontendRole,
           isSubscribed,
           firstName: profile.firstName ?? currentUser?.firstName ?? '',
           lastName: profile.lastName ?? currentUser?.lastName ?? '',
-          profileImage: (profile as unknown as Record<string, unknown>)['profileImage'] ?? currentUser?.profileImage ?? null,
-          // ✅ حافظ على الـ flags من الـ persist
+          profileImage: (profile as unknown as Record<string, unknown>)['profileImage'] as string | null ?? currentUser?.profileImage ?? null,
+          // Carry the isGoogleUser flag forward - /me doesn't return it.
           isGoogleUser: currentUser?.isGoogleUser ?? false,
         };
 
@@ -210,7 +219,7 @@ export class AuthService {
 
   // ───────────────────────── Helpers ─────────────────────────
 
-  // ✅ Public - للـ interceptor يستخدمه بدل logout() عشان يتجنب الـ loop
+  // Public - the interceptor uses this instead of logout() to avoid a loop.
   clearSession(): void {
     Object.values(KEYS).forEach(k => {
       localStorage.removeItem(k);
@@ -222,31 +231,31 @@ export class AuthService {
   private _persist(res: AuthResponseDto, rememberMe = false): void {
     const storage = rememberMe ? localStorage : sessionStorage;
 
-    // ✅ الـ refresh-token response بيرجّع tokens بس (من غير الاسم/الصورة)،
-    // فلازم نعمل merge مع اليوزر الحالي بدل ما نستبدله — الاستبدال كان
-    // بيمسح الاسم والصورة لحد ما getMe يرجّع تاني، فالـ avatar في الهيدر
-    // والسايدبار كان بيرمش لـ "Member"/الحروف الأولى أثناء التنقل والسكرول.
+    // The refresh-token response only carries tokens back (no name/image), so
+    // this has to merge with the current cached user rather than replace it -
+    // replacing used to wipe the name/image until getMe() returned again,
+    // flickering the header/sidebar avatar to "Member"/initials mid-navigation.
     const current = (this._user$.value ?? {}) as Record<string, unknown>;
     const isSubscribed = res.isSubscribed ?? (current['isSubscribed'] as boolean | undefined) ?? false;
 
     storage.setItem(KEYS.csrf, res.csrfToken);
     storage.setItem(KEYS.subscribed, String(isSubscribed));
 
-    const user = {
+    const user: CachedUser = {
       ...current,
       ...res,
       role: isSubscribed ? 'Member' : 'User',
       isSubscribed,
-      isGoogleUser: res.isGoogleUser ?? current['isGoogleUser'] ?? false,
-      memberProfileId: res.memberProfileId ?? current['memberProfileId'],
-      firstName: res.firstName ?? current['firstName'] ?? '',
-      lastName: res.lastName ?? current['lastName'] ?? '',
-      profileImage: (res as unknown as Record<string, unknown>)['profileImage'] ?? current['profileImage'] ?? null,
+      isGoogleUser: res.isGoogleUser ?? (current['isGoogleUser'] as boolean | undefined) ?? false,
+      memberProfileId: res.memberProfileId ?? (current['memberProfileId'] as string | undefined),
+      firstName: res.firstName ?? (current['firstName'] as string | undefined) ?? '',
+      lastName: res.lastName ?? (current['lastName'] as string | undefined) ?? '',
+      profileImage: (res as unknown as Record<string, unknown>)['profileImage'] as string | null ?? (current['profileImage'] as string | null) ?? null,
     };
 
     storage.setItem(KEYS.user, JSON.stringify(user));
     this._user$.next(user);
-    // ✅ مفيش navigate هنا - الـ navigate في الـ component بس
+    // No navigate here - navigation stays the caller/component's responsibility.
   }
 
   private _clear(): void {
@@ -254,7 +263,7 @@ export class AuthService {
     this.router.navigate(['/']);
   }
 
-  private _loadUser(): any | null {
+  private _loadUser(): CachedUser | null {
     try {
       const raw = localStorage.getItem(KEYS.user) ?? sessionStorage.getItem(KEYS.user);
       return raw ? JSON.parse(raw) : null;
@@ -263,15 +272,17 @@ export class AuthService {
     }
   }
 
-  private _handleError = (err: any): Observable<never> => {
+  private _handleError = (err: unknown): Observable<never> => {
     let msg = 'Something went wrong';
 
-    // لو جه من الـ interceptor كـ Error object
-    if (err instanceof Error && !(err as any).error) {
-      return throwError(() => err); // ابعته زي ما هو
+    // The error interceptor already translates and rethrows a plain Error
+    // for non-HttpErrorResponse failures - pass those through unchanged.
+    if (err instanceof Error && !(err as HttpErrorResponse).error) {
+      return throwError(() => err);
     }
 
-    const error = err?.error;
+    const httpErr = err as HttpErrorResponse;
+    const error = httpErr?.error;
 
     if (Array.isArray(error)) {
       msg = error.join(', ');
@@ -287,8 +298,8 @@ export class AuthService {
       msg = Object.values(error.errors).flat().join(', ');
     } else if (error?.title) {
       msg = error.title;
-    } else if (err?.message) {
-      msg = err.message;
+    } else if (httpErr?.message) {
+      msg = httpErr.message;
     }
 
     return throwError(() => new Error(msg));

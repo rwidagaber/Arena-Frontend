@@ -12,6 +12,8 @@ import { NotificationService } from '../../core/services/notification.service';
 import { CreateProgressLogDto, ProgressReportService, ProgressSummaryDto } from '../../core/services/progress-report.service';
 import { MemberService } from '../../core/services/member.service';
 import { UpdateProfileDto } from '../../core/models/member';
+import { formatChatMessage } from './chat-message-formatter';
+import { pickSupportedRecorderMime, extensionForMime, formatClipDuration } from './chat-audio.util';
 // import { Location } from '@angular/common';
 
 @Component({
@@ -627,25 +629,12 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
     }
   }
 
-  /** Pick a container/codec this browser can actually record (Chrome/Firefox: webm, Safari: mp4). */
   private pickRecorderMime(): string {
-    const supported = (window as { MediaRecorder?: { isTypeSupported?(t: string): boolean } }).MediaRecorder
-      ?.isTypeSupported;
-    if (typeof supported !== 'function') {
-      return '';
-    }
-    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
-    return candidates.find((type) => supported(type)) ?? '';
+    return pickSupportedRecorderMime();
   }
 
   private extensionFor(mimeType: string): string {
-    if (mimeType.includes('mp4') || mimeType.includes('mpeg')) {
-      return 'mp4';
-    }
-    if (mimeType.includes('ogg')) {
-      return 'ogg';
-    }
-    return 'webm';
+    return extensionForMime(mimeType);
   }
 
   private stopRecording(): void {
@@ -669,10 +658,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
   }
 
   formatDuration(totalSeconds: number): string {
-    const safe = Math.max(0, Math.floor(totalSeconds || 0));
-    const minutes = Math.floor(safe / 60);
-    const seconds = safe % 60;
-    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+    return formatClipDuration(totalSeconds);
   }
 
   /** Play / pause a voice note's clip in its chat bubble (one at a time). */
@@ -871,69 +857,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
   }
 
   formatMessage(content: string): ChatMessageBlock[] {
-    const lines = content
-      .replace(/\r/g, '')
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
-
-    if (!lines.length) {
-      return [{ type: 'paragraph', text: '' }];
-    }
-
-    const blocks: ChatMessageBlock[] = [];
-    let pendingList: string[] = [];
-    let pendingOrderedList: string[] = [];
-
-    const flushLists = (): void => {
-      if (pendingList.length) {
-        blocks.push({ type: 'list', items: pendingList });
-        pendingList = [];
-      }
-
-      if (pendingOrderedList.length) {
-        blocks.push({ type: 'ordered-list', items: pendingOrderedList });
-        pendingOrderedList = [];
-      }
-    };
-
-    for (const line of lines) {
-      const heading = line.match(/^#{1,3}\s+(.+)$/);
-      const bullet = line.match(/^[-*\u2022]\s+(.+)$/);
-      const numbered = line.match(/^\d+[.)]\s+(.+)$/);
-      const label = line.match(/^([A-Z][A-Za-z\s]{2,28}):\s*(.*)$/);
-
-      if (bullet) {
-        pendingList.push(this.cleanMessageText(bullet[1]));
-        continue;
-      }
-
-      if (numbered) {
-        pendingOrderedList.push(this.cleanMessageText(numbered[1]));
-        continue;
-      }
-
-      flushLists();
-
-      if (heading) {
-        blocks.push({ type: 'heading', text: this.cleanMessageText(heading[1]) });
-      } else if (label) {
-        blocks.push({ type: 'heading', text: this.cleanMessageText(label[1]) });
-
-        if (label[2]) {
-          blocks.push({ type: 'paragraph', text: this.cleanMessageText(label[2]) });
-        }
-      } else {
-        blocks.push({ type: 'paragraph', text: this.cleanMessageText(line) });
-      }
-    }
-
-    flushLists();
-    return blocks;
-  }
-
-  private cleanMessageText(text: string): string {
-    return text.replace(/\*\*/g, '').trim();
+    return formatChatMessage(content);
   }
 
   private handleResponse(response: ChatResponse): void {

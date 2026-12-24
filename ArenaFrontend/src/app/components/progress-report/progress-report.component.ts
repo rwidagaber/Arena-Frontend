@@ -7,6 +7,9 @@ import { ProgressReportService, type ProgressLogDto, type ProgressSummaryDto, ty
 import { MemberService } from '../../core/services/member.service';
 import { RevealDirective } from './reveal.directive';
 import { BodyModelComponent } from '../body-model/body-model.component';
+import { calcTrend, trendIcon, formatTrendDiff, isImprovingEntry, type TrendDir, type TrendResult } from './progress-report-trend.util';
+import { ProgressGamificationEngine, type GoalConfig } from './progress-gamification.engine';
+import { buildProgressReportHtml, printHtmlDocument } from './progress-report-pdf';
 
 type LoadState<T> =
   | { $state: 'loading' }
@@ -21,30 +24,10 @@ function toState<T>(source$: Observable<T>): Observable<LoadState<T>> {
   );
 }
 
-type TrendDir = 'up' | 'down' | 'stable';
-
-interface TrendResult {
-  weight: TrendDir;
-  bodyFat: TrendDir;
-  muscleMass: TrendDir;
-}
-
 interface MotivationalMessage {
   quoteKey: string;
   author: string;
   type: 'positive' | 'warning' | 'push' | 'neutral';
-}
-
-interface GoalConfig {
-  targetWeight: number;
-  startWeight: number;
-}
-
-interface Achievement {
-  id: string;
-  icon: string;
-  label: string;
-  unlocked: boolean;
 }
 
 const QUOTES: Record<string, MotivationalMessage> = {
@@ -99,25 +82,6 @@ const QUOTES: Record<string, MotivationalMessage> = {
     type: 'positive',
   },
 };
-
-interface AchievementCheck {
-  id: string; icon: string; label: string;
-  /** For count-based achievements: the goal value, plus the current value getter (drives challenge progress bars). */
-  target?: number;
-  value?: (logs: number, streak: number | null, summary: ProgressSummaryDto | null) => number;
-  check: (logs: number, streak: number | null, summary: ProgressSummaryDto | null) => boolean;
-}
-
-const ACHIEVEMENT_DEFS: AchievementCheck[] = [
-  { id: 'first_log', icon: 'fa-solid fa-bullseye', label: 'progressReport.achFirstLog', target: 1, value: (l) => l, check: (l) => l >= 1 },
-  { id: 'streak_3', icon: 'fa-solid fa-fire', label: 'progressReport.achStreak3', target: 3, value: (_, s) => s ?? 0, check: (_, s) => s != null && s >= 3 },
-  { id: 'streak_7', icon: 'fa-solid fa-star', label: 'progressReport.achStreak7', target: 7, value: (_, s) => s ?? 0, check: (_, s) => s != null && s >= 7 },
-  { id: 'logs_5', icon: 'fa-solid fa-chart-column', label: 'progressReport.achLogs5', target: 5, value: (l) => l, check: (l) => l >= 5 },
-  { id: 'logs_10', icon: 'fa-solid fa-medal', label: 'progressReport.achLogs10', target: 10, value: (l) => l, check: (l) => l >= 10 },
-  { id: 'fat_loss', icon: 'fa-solid fa-droplet', label: 'progressReport.achFatLoss', check: (l, _, s) => l >= 2 && s != null && (s.bodyFatChange ?? 0) < 0 },
-  { id: 'muscle_gain', icon: 'fa-solid fa-dumbbell', label: 'progressReport.achMuscleGain', check: (l, _, s) => l >= 2 && s != null && (s.muscleMassChange ?? 0) > 0 },
-  { id: 'weight_down', icon: 'fa-solid fa-arrow-trend-down', label: 'progressReport.achWeightDown', check: (l, _, s) => l >= 2 && s != null && (s.weightChange ?? 0) < 0 },
-];
 
 @Component({
   selector: 'app-progress-report',
@@ -228,7 +192,7 @@ export class ProgressReportComponent {
   protected trend = computed<TrendResult | null>(() => {
     const entries = this.logs;
     if (entries.length < 2) return null;
-    return this.calcTrend(entries);
+    return calcTrend(entries);
   });
 
   protected message = computed<MotivationalMessage>(() => {
@@ -397,261 +361,54 @@ export class ProgressReportComponent {
     return recs;
   });
 
-  /** Downloads the full log history as a CSV file. */
+  /** Downloads the full log history as a PDF via the browser's print dialog. */
   exportPdf(): void {
     const logs = this.logs;
     if (!logs.length) return;
 
-    const goal = this.goalConfig();
-    const prog = this.goalProgress();
-    const today = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-    const fmt = (d: string) => new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-
-    const rows = [...logs].reverse().map((e, i) => `
-        <tr>
-          <td class="idx">${i + 1}</td>
-          <td>${fmt(e.loggedAt)}</td>
-          <td><strong>${e.weight}</strong> kg</td>
-          <td>${e.bodyFat != null ? e.bodyFat + ' %' : '—'}</td>
-          <td>${e.muscleMass != null ? e.muscleMass + ' kg' : '—'}</td>
-        </tr>`).join('');
-
-    const stat = (label: string, val: string) =>
-      `<div class="stat"><span class="stat-val">${val}</span><span class="stat-lbl">${label}</span></div>`;
-
-    const summary = `
-      <section class="stats">
-        ${stat('Current Weight', (this.currentWeight() ?? '—') + ' kg')}
-        ${stat('Body Fat', this.currentBodyFat() != null ? this.currentBodyFat() + ' %' : '—')}
-        ${stat('Muscle Mass', this.currentMuscleMass() != null ? this.currentMuscleMass() + ' kg' : '—')}
-        ${stat('Entries', String(logs.length))}
-      </section>`;
-
-    const goalBlock = goal ? `
-      <h2>Weight Goal</h2>
-      <section class="goal">
-        <div class="goal-grid">
-          <div><span>Start</span><strong>${goal.startWeight} kg</strong></div>
-          <div><span>Current</span><strong>${this.currentWeight() ?? '—'} kg</strong></div>
-          <div><span>Target</span><strong class="lime">${goal.targetWeight} kg</strong></div>
-          ${prog != null ? `<div><span>Progress</span><strong class="lime">${prog}%</strong></div>` : ''}
-        </div>
-        ${prog != null ? `<div class="bar"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, prog))}%"></div></div>` : ''}
-      </section>` : '';
-
-    const html = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>arena-progress-${new Date().toISOString().slice(0, 10)}</title>
-<style>
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif;background:#eceae4;color:#181818;padding:32px;line-height:1.5;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .sheet{max-width:820px;margin:0 auto;background:#fff;border-radius:20px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.12)}
-  header{background:linear-gradient(135deg,#181818,#10131B);color:#fff;padding:30px 36px;position:relative;overflow:hidden}
-  header::after{content:'';position:absolute;top:0;right:0;bottom:0;width:6px;background:#C6EF2E}
-  .brand{display:flex;align-items:center;gap:12px}
-  .logo{width:38px;height:38px;border-radius:10px;background:#C6EF2E;color:#10131B;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px}
-  .brand h1{font-size:22px;font-weight:800;letter-spacing:-.02em}
-  .brand span{color:#C6EF2E}
-  .sub{margin-top:14px;font-size:13px;color:rgba(255,255,255,.6)}
-  .sub strong{color:#fff}
-  .body{padding:26px 36px 34px}
-  h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#6b6b6b;margin:24px 0 12px;font-weight:700}
-  .body h2:first-child{margin-top:0}
-  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-  .stat{background:#f6f6f4;border:1px solid rgba(0,0,0,.05);border-radius:14px;padding:16px;text-align:center}
-  .stat-val{display:block;font-size:23px;font-weight:800;letter-spacing:-.02em;color:#181818}
-  .stat-lbl{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:#8a8a8a;margin-top:4px;font-weight:600}
-  .goal{background:linear-gradient(135deg,rgba(198,239,46,.14),rgba(198,239,46,.04));border:1px solid rgba(198,239,46,.3);border-radius:16px;padding:18px 20px}
-  .goal-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
-  .goal-grid div{display:flex;flex-direction:column;gap:2px}
-  .goal-grid span{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#8a8a8a;font-weight:600}
-  .goal-grid strong{font-size:17px;font-weight:800}
-  .lime{color:#4d7c0f}
-  .bar{height:7px;border-radius:7px;background:rgba(0,0,0,.06);margin-top:16px;overflow:hidden}
-  .bar-fill{height:100%;border-radius:7px;background:linear-gradient(90deg,#aed81f,#C6EF2E)}
-  table{width:100%;border-collapse:collapse;margin-top:6px;font-size:13px}
-  thead th{text-align:left;padding:10px 12px;background:#10131B;color:#fff;font-size:10px;text-transform:uppercase;letter-spacing:.06em}
-  tbody td{padding:10px 12px;border-bottom:1px solid rgba(0,0,0,.05)}
-  tbody tr:nth-child(even){background:#faf9f6}
-  td.idx{color:#b0b0b0;font-weight:700;width:36px}
-  footer{padding:18px 36px;border-top:1px solid rgba(0,0,0,.06);color:#9a9a9a;font-size:11px;text-align:center}
-  @media print{body{background:#fff;padding:0}.sheet{box-shadow:none;border-radius:0}}
-</style>
-</head>
-<body>
-  <div class="sheet">
-    <header>
-      <div class="brand"><div class="logo">A</div><h1>ARENA <span>· Progress Report</span></h1></div>
-      <div class="sub">Generated on <strong>${today}</strong> · ${logs.length} measurement${logs.length === 1 ? '' : 's'}</div>
-    </header>
-    <div class="body">
-      <h2>Summary</h2>
-      ${summary}
-      ${goalBlock}
-      <h2>Measurement Timeline</h2>
-      <table>
-        <thead><tr><th>#</th><th>Date</th><th>Weight</th><th>Body Fat</th><th>Muscle Mass</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>
-    <footer>Arena Fitness · Keep showing up — your progress is your power.</footer>
-  </div>
-</body>
-</html>`;
-
-    // Render the print-styled report into a hidden iframe and open the
-    // browser's print dialog — choose "Save as PDF" to download a PDF.
-    const iframe = document.createElement('iframe');
-    iframe.setAttribute('aria-hidden', 'true');
-    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
-    document.body.appendChild(iframe);
-
-    const doc = iframe.contentWindow?.document;
-    if (!doc) { iframe.remove(); return; }
-
-    doc.open();
-    doc.write(html);
-    doc.close();
-
-    const win = iframe.contentWindow!;
-    const cleanup = () => iframe.remove();
-
-    const triggerPrint = () => {
-      win.focus();
-      // Remove the iframe once the print dialog is dismissed.
-      win.onafterprint = () => setTimeout(cleanup, 0);
-      win.print();
-      // Fallback cleanup in case onafterprint never fires.
-      setTimeout(cleanup, 60000);
-    };
-
-    // Give the document (and fonts) a moment to lay out before printing.
-    if (doc.readyState === 'complete') {
-      setTimeout(triggerPrint, 250);
-    } else {
-      win.onload = () => setTimeout(triggerPrint, 250);
-    }
+    const html = buildProgressReportHtml({
+      logs,
+      goal: this.goalConfig(),
+      goalProgressPct: this.goalProgress(),
+      currentWeight: this.currentWeight(),
+      currentBodyFat: this.currentBodyFat(),
+      currentMuscleMass: this.currentMuscleMass(),
+    });
+    printHtmlDocument(html);
   }
 
-  /** Achievement badges computed from log data */
-  protected achievements = computed(() => {
-    const logs = this.logs;
-    const streak = this.daysSinceFirstLog();
-    return ACHIEVEMENT_DEFS.map(def => ({
-      ...def,
-      unlocked: def.check(logs.length, streak, this.summary),
-    }));
+  /** Achievements, momentum score, XP/level and live challenges - see progress-gamification.engine.ts. */
+  private gamification = new ProgressGamificationEngine({
+    logs: () => this.logs,
+    summary: () => this.summary,
+    trend: this.trend,
+    goalConfig: this.goalConfig,
+    daysSinceFirstLog: this.daysSinceFirstLog,
+    isImproving: isImprovingEntry,
   });
 
-  protected unlockedAchievements = computed(() => this.achievements().filter(a => a.unlocked));
-
-  // ── Arena Momentum: synthesized score, level/XP, and live challenges ──
-
-  /** 0–100 momentum score from recent trajectory, streak and consistency. */
-  protected momentumScore = computed<number | null>(() => {
-    const s = this.summary;
-    if (!s || this.logs.length === 0) return null;
-    let score = 50;
-    const t = this.trend();
-    const goal = this.goalConfig();
-    const wantLighter = goal ? goal.startWeight > goal.targetWeight : true;
-    if (t) {
-      if (t.weight === (wantLighter ? 'down' : 'up')) score += 12;
-      else if (t.weight === (wantLighter ? 'up' : 'down')) score -= 8;
-      if (t.bodyFat === 'down') score += 10; else if (t.bodyFat === 'up') score -= 6;
-      if (t.muscleMass === 'up') score += 10; else if (t.muscleMass === 'down') score -= 6;
-    }
-    score += Math.min(15, this.daysSinceFirstLog() ?? 0);
-    score += Math.min(13, this.logs.length * 2);
-    return Math.max(5, Math.min(100, Math.round(score)));
-  });
-
-  protected momentumTier = computed(() => {
-    const sc = this.momentumScore();
-    if (sc == null) return null;
-    if (sc >= 80) return { key: 'progressReport.tierUnstoppable', cls: 'tier-unstoppable' };
-    if (sc >= 60) return { key: 'progressReport.tierOnFire', cls: 'tier-onfire' };
-    if (sc >= 40) return { key: 'progressReport.tierBuilding', cls: 'tier-building' };
-    return { key: 'progressReport.tierIgniting', cls: 'tier-igniting' };
-  });
-
-  protected momentumTrend = computed<TrendDir>(() => {
-    const l = this.logs;
-    if (l.length < 2) return 'stable';
-    return this.isImproving(l[0], l[1]) ? 'up' : 'down';
-  });
-
-  protected readonly momentumCirc = 2 * Math.PI * 80;
-  protected momentumOffset = computed(() => this.momentumCirc * (1 - (this.momentumScore() ?? 0) / 100));
+  protected achievements = this.gamification.achievements;
+  protected unlockedAchievements = this.gamification.unlockedAchievements;
+  protected momentumScore = this.gamification.momentumScore;
+  protected momentumTier = this.gamification.momentumTier;
+  protected momentumTrend = this.gamification.momentumTrend;
+  protected readonly momentumCirc = this.gamification.momentumCirc;
+  protected momentumOffset = this.gamification.momentumOffset;
 
   /** Tap-to-reveal breakdown of how the momentum score is composed. */
   protected momentumOpen = signal(false);
   toggleMomentum(): void {
     this.momentumOpen.update(v => !v);
   }
-  protected momentumBreakdown = computed<{ key: string; points: number; params?: Record<string, unknown> }[]>(() => {
-    const s = this.summary;
-    if (!s || this.logs.length === 0) return [];
-    const t = this.trend();
-    const goal = this.goalConfig();
-    const wantLighter = goal ? goal.startWeight > goal.targetWeight : true;
-    const rows: { key: string; points: number; params?: Record<string, unknown> }[] = [
-      { key: 'progressReport.bdBase', points: 50 },
-    ];
-    if (t) {
-      rows.push({ key: 'progressReport.bdWeight', points: t.weight === (wantLighter ? 'down' : 'up') ? 12 : t.weight === (wantLighter ? 'up' : 'down') ? -8 : 0 });
-      rows.push({ key: 'progressReport.bdBodyFat', points: t.bodyFat === 'down' ? 10 : t.bodyFat === 'up' ? -6 : 0 });
-      rows.push({ key: 'progressReport.bdMuscle', points: t.muscleMass === 'up' ? 10 : t.muscleMass === 'down' ? -6 : 0 });
-    }
-    const days = this.daysSinceFirstLog() ?? 0;
-    rows.push({ key: 'progressReport.bdStreak', points: Math.min(15, days), params: { n: days } });
-    rows.push({ key: 'progressReport.bdConsistency', points: Math.min(13, this.logs.length * 2), params: { n: this.logs.length } });
-    return rows;
-  });
+  protected momentumBreakdown = this.gamification.momentumBreakdown;
 
-  /** XP from logs, streak days and unlocked badges → drives the level. */
-  protected xp = computed(() =>
-    this.logs.length * 100 + (this.daysSinceFirstLog() ?? 0) * 20 + this.unlockedAchievements().length * 50
-  );
-  private readonly XP_PER_LEVEL = 400;
-  protected level = computed(() => Math.floor(this.xp() / this.XP_PER_LEVEL) + 1);
-  protected xpIntoLevel = computed(() => this.xp() % this.XP_PER_LEVEL);
-  protected xpForLevel = computed(() => this.XP_PER_LEVEL);
-  protected xpPct = computed(() => Math.round((this.xpIntoLevel() / this.XP_PER_LEVEL) * 100));
-  protected levelTitle = computed(() => {
-    const lv = this.level();
-    if (lv >= 11) return 'progressReport.levelLegend';
-    if (lv >= 9) return 'progressReport.levelChampion';
-    if (lv >= 7) return 'progressReport.levelWarrior';
-    if (lv >= 5) return 'progressReport.levelContender';
-    if (lv >= 3) return 'progressReport.levelChallenger';
-    return 'progressReport.levelRookie';
-  });
-
-  /** Locked count-based achievements, surfaced as live challenges with progress. */
-  protected activeChallenges = computed(() => {
-    const logsN = this.logs.length;
-    const streak = this.daysSinceFirstLog();
-    const summary = this.summary;
-    return ACHIEVEMENT_DEFS
-      .filter(d => d.target != null && d.value && !d.check(logsN, streak, summary))
-      .map(d => {
-        const cur = Math.min(d.value!(logsN, streak, summary), d.target!);
-        return {
-          id: d.id,
-          icon: d.icon,
-          label: d.label,
-          current: cur,
-          target: d.target!,
-          pct: Math.round((cur / d.target!) * 100),
-          remaining: Math.max(0, d.target! - cur),
-        };
-      })
-      .sort((a, b) => b.pct - a.pct)
-      .slice(0, 3);
-  });
+  protected xp = this.gamification.xp;
+  protected level = this.gamification.level;
+  protected xpIntoLevel = this.gamification.xpIntoLevel;
+  protected xpForLevel = this.gamification.xpForLevel;
+  protected xpPct = this.gamification.xpPct;
+  protected levelTitle = this.gamification.levelTitle;
+  protected activeChallenges = this.gamification.activeChallenges;
 
   /** Closes whichever modal is open when Escape is pressed. */
   @HostListener('document:keydown.escape')
@@ -874,41 +631,15 @@ export class ProgressReportComponent {
     });
   }
 
-  private calcTrend(entries: ProgressLogDto[]): TrendResult {
-    const first = entries[entries.length - 1];
-    const last = entries[0];
-    return {
-      weight: this.direction(last.weight - first.weight),
-      bodyFat: last.bodyFat != null && first.bodyFat != null ? this.direction(last.bodyFat - first.bodyFat) : 'stable',
-      muscleMass: last.muscleMass != null && first.muscleMass != null ? this.direction(last.muscleMass - first.muscleMass) : 'stable',
-    };
-  }
-
-  private direction(diff: number): TrendDir {
-    if (diff > 0.5) return 'up';
-    if (diff < -0.5) return 'down';
-    return 'stable';
-  }
-
   protected trendIcon(dir: TrendDir): string {
-    if (dir === 'up') return '↑';
-    if (dir === 'down') return '↓';
-    return '→';
+    return trendIcon(dir);
   }
 
   protected formatDiff(val: number): string {
-    const prefix = val > 0 ? '+' : '';
-    return `${prefix}${val.toFixed(1)}`;
+    return formatTrendDiff(val);
   }
 
   protected isImproving(current: ProgressLogDto, previous: ProgressLogDto): boolean {
-    if (!previous) return true;
-    const weightDown = current.weight <= previous.weight;
-    const fatDown = current.bodyFat != null && previous.bodyFat != null && current.bodyFat <= previous.bodyFat;
-    const muscleUp = current.muscleMass != null && previous.muscleMass != null && current.muscleMass >= previous.muscleMass;
-    const checks = [weightDown];
-    if (current.bodyFat != null && previous.bodyFat != null) checks.push(fatDown);
-    if (current.muscleMass != null && previous.muscleMass != null) checks.push(muscleUp);
-    return checks.filter(Boolean).length >= Math.ceil(checks.length / 2);
+    return isImprovingEntry(current, previous);
   }
 }

@@ -14,6 +14,8 @@ import { AuthService } from '../../../core/services/auth';
 import { BookingEventsService } from '../../../core/services/booking-events.service';
 import { ThemeService } from '../../../core/services/themeservice';
 import { NotificationService } from '../../../core/services/notification.service';
+import { BookingListEngine } from './booking-list.engine';
+import { generateSlots, getEgyptTime, formatSlotTime } from './booking-time.util';
 
 @Component({
   selector: 'app-booking-section',
@@ -107,80 +109,22 @@ export class BookingSection implements OnInit, OnDestroy {
   /** The currently active slide object (for the quote binding). */
   readonly currentSlide = computed(() => this.allSlides[this.activeGlobalIndex()]);
 
-  // ── Derived ────────────────────────────────────────────────────────
-  private getBookingTime(b: BookingDto): number {
-    try {
-      const datePart = b.bookingDate.split('T')[0];
-      const timePart = b.startTime || '00:00';
-      return new Date(`${datePart}T${timePart}`).getTime();
-    } catch {
-      return 0;
-    }
-  }
-
-  upcomingBookings = computed(() => {
-    const now = Date.now();
-    const filtered = this.bookings().filter(b => {
-      const isConfirmed = b.status === 1 || b.status === '1' || b.status === 'Confirmed';
-      if (!isConfirmed) return false;
-      try {
-        const bDateTime = new Date(`${b.bookingDate.split('T')[0]}T${b.startTime}`);
-        return bDateTime.getTime() > now;
-      } catch {
-        return true;
-      }
-    });
-    return filtered.sort((a, b) => this.getBookingTime(b) - this.getBookingTime(a));
+  // ── Derived (upcoming/past split + pagination) — see booking-list.engine.ts ──
+  private bookingList = new BookingListEngine({
+    bookings: () => this.bookings(),
+    upcomingPage: this.upcomingPage,
+    pastPage: this.pastPage,
+    pageSize: this.PAGE_SIZE,
   });
 
-  pastBookings = computed(() => {
-    const now = Date.now();
-    const filtered = this.bookings().filter(b => {
-      const isCancelled = b.status === 2 || b.status === '2' || b.status === 'Cancelled';
-      if (isCancelled) return true; // Cancelled bookings always appear in history
-      const isExpired = b.status === 4 || b.status === '4' || b.status === 'Expired';
-      if (isExpired) return true; // Expired bookings always appear in history
-      const isConfirmedOrCompleted = 
-        b.status === 1 || b.status === '1' || b.status === 'Confirmed' ||
-        b.status === 3 || b.status === '3' || b.status === 'Completed';
-      if (!isConfirmedOrCompleted) return false; // Hide Pending/Unknown from history
-      try {
-        const bDateTime = new Date(`${b.bookingDate.split('T')[0]}T${b.startTime}`);
-        return bDateTime.getTime() <= now;
-      } catch {
-        return false;
-      }
-    });
-    return filtered.sort((a, b) => this.getBookingTime(b) - this.getBookingTime(a));
-  });
-
-  // ── Paginated slices ───────────────────────────────────────────────
-  upcomingPageCount = computed(() =>
-    Math.max(1, Math.ceil(this.upcomingBookings().length / this.PAGE_SIZE))
-  );
-  pastPageCount = computed(() =>
-    Math.max(1, Math.ceil(this.pastBookings().length / this.PAGE_SIZE))
-  );
-
-  pagedUpcoming = computed(() => {
-    const page = Math.min(this.upcomingPage(), this.upcomingPageCount());
-    const start = (page - 1) * this.PAGE_SIZE;
-    return this.upcomingBookings().slice(start, start + this.PAGE_SIZE);
-  });
-
-  pagedPast = computed(() => {
-    const page = Math.min(this.pastPage(), this.pastPageCount());
-    const start = (page - 1) * this.PAGE_SIZE;
-    return this.pastBookings().slice(start, start + this.PAGE_SIZE);
-  });
-
-  /** Array of page numbers for template @for loops */
-  upcomingPages = computed(() =>
-    Array.from({ length: this.upcomingPageCount() }, (_, i) => i + 1)
-  );
-  pastPages = computed(() =>
-    Array.from({ length: this.pastPageCount() }, (_, i) => i + 1)
-  );
+  upcomingBookings = this.bookingList.upcomingBookings;
+  pastBookings = this.bookingList.pastBookings;
+  upcomingPageCount = this.bookingList.upcomingPageCount;
+  pastPageCount = this.bookingList.pastPageCount;
+  pagedUpcoming = this.bookingList.pagedUpcoming;
+  pagedPast = this.bookingList.pagedPast;
+  upcomingPages = this.bookingList.upcomingPages;
+  pastPages = this.bookingList.pastPages;
 
   bookingStats = computed<StatItem[]>(() => {
     const rem = this.remainingSessions();
@@ -417,25 +361,7 @@ export class BookingSection implements OnInit, OnDestroy {
   }
 
   generateSlots(openTime: string, closeTime: string): string[] {
-    const slots: string[] = [];
-    const [openH] = openTime.split(':').map(Number);
-    const [closeH] = closeTime.split(':').map(Number);
-
-    if (closeH < openH) {
-      // Shift crosses midnight
-      for (let h = openH; h < 24; h++) {
-        slots.push(`${String(h).padStart(2, '0')}:00:00`);
-      }
-      for (let h = 0; h <= closeH; h++) {
-        slots.push(`${String(h).padStart(2, '0')}:00:00`);
-      }
-    } else {
-      // Normal shift
-      for (let h = openH; h < closeH; h++) {
-        slots.push(`${String(h).padStart(2, '0')}:00:00`);
-      }
-    }
-    return slots;
+    return generateSlots(openTime, closeTime);
   }
 
   isSlotDisabled(slot: string): boolean {
@@ -526,24 +452,11 @@ export class BookingSection implements OnInit, OnDestroy {
   }
 
   formatSlotTime(slot: string): string {
-    const lang = this.translate.currentLang || 'en';
-    const [hStr] = slot.split(':');
-    let hours = parseInt(hStr, 10);
-    
-    let ampm = hours >= 12 ? 'PM' : 'AM';
-    if (lang === 'ar') {
-      ampm = hours >= 12 ? 'م' : 'ص';
-    }
-    
-    hours = hours % 12;
-    hours = hours ? hours : 12;
-    return `${hours}:00 ${ampm}`;
+    return formatSlotTime(slot, this.translate.currentLang || 'en');
   }
 
   getEgyptTime(): Date {
-    const now = new Date();
-    const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
-    return new Date(utc + (3600000 * 3));
+    return getEgyptTime();
   }
 
   get minDate(): string {

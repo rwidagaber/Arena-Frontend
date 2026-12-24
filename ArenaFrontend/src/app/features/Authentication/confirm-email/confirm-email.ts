@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 import { Router, ActivatedRoute } from '@angular/router';
 import { AuthService } from '../../../core/services/auth';
+import { AppHttpError } from '../../../core/interceptors/error/error-interceptor';
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
 import { TranslationService } from '../../../core/services/translation.service';
 import { ThemeService } from '../../../core/services/themeservice';
@@ -105,7 +106,7 @@ export class ConfirmEmailComponent implements OnInit, AfterViewInit, OnDestroy {
         this.loading = false;
         this.router.navigate(['/home']);
       },
-      error: (err: any) => {
+      error: (err: AppHttpError) => {
         this.loading = false;
         this.serverError = err.i18nKey ?? err.message;
       }
@@ -122,7 +123,7 @@ export class ConfirmEmailComponent implements OnInit, AfterViewInit, OnDestroy {
         this.loading = false;
         this._startCooldown(120);
       },
-      error: (err: any) => {
+      error: (err: AppHttpError) => {
         this.loading = false;
         this.serverError = err.i18nKey ?? err.message;
       }

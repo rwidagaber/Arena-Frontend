@@ -1,4 +1,4 @@
-import { Component, inject, AfterViewInit, NgZone, OnInit, OnDestroy } from '@angular/core';
+import { Component, inject, AfterViewInit, OnInit, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, Validators, AbstractControl } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -6,6 +6,9 @@ import { AuthService } from '../../../core/services/auth';
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
 import { TranslationService } from '../../../core/services/translation.service';
 import { ThemeService } from '../../../core/services/themeservice';
+import { GoogleSignInService, GoogleCredentialResponse } from '../../../core/services/google-sign-in.service';
+import { AppHttpError } from '../../../core/interceptors/error/error-interceptor';
+import type { UserLoginDto } from '../../../core/models/auth';
 import { Subscription } from 'rxjs';
 
 @Component({
@@ -20,7 +23,7 @@ export class LoginComponent implements OnInit, AfterViewInit, OnDestroy {
   private fb        = inject(FormBuilder);
   private auth      = inject(AuthService);
   private router    = inject(Router);
-  private ngZone    = inject(NgZone);
+  private googleSignIn = inject(GoogleSignInService);
   readonly t        = inject(TranslationService);
   readonly themeService = inject(ThemeService);
   private translate = inject(TranslateService);
@@ -50,29 +53,10 @@ export class LoginComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   ngAfterViewInit(): void {
-    const waitForGoogle = setInterval(() => {
-      if (typeof (window as any).google !== 'undefined') {
-        clearInterval(waitForGoogle);
-        this.initGoogleButton();
-      }
-    }, 100);
+    this.googleSignIn.renderButton('google-btn', 'signin_with', (response) => this.handleGoogleResponse(response));
   }
 
-  private initGoogleButton(): void {
-    (window as any).google.accounts.id.initialize({
-      client_id: '656089986689-anh4euktf142is1dmbeqq9ovank82cjc.apps.googleusercontent.com',
-      callback: (response: any) => {
-        this.ngZone.run(() => this.handleGoogleResponse(response));
-      }
-    });
-
-    (window as any).google.accounts.id.renderButton(
-      document.getElementById('google-btn'),
-      { theme: 'outline', size: 'large', text: 'signin_with', width: 376 }
-    );
-  }
-
-  handleGoogleResponse(response: any): void {
+  handleGoogleResponse(response: GoogleCredentialResponse): void {
     const idToken = response.credential;
     this.loading = true;
     this.serverError = '';
@@ -89,7 +73,7 @@ export class LoginComponent implements OnInit, AfterViewInit, OnDestroy {
           this.router.navigateByUrl(ret);
         }
       },
-      error: (err: any) => {
+      error: (err: AppHttpError) => {
         this.loading = false;
         this.serverError = err.i18nKey ?? err.message;
       }
@@ -106,7 +90,7 @@ export class LoginComponent implements OnInit, AfterViewInit, OnDestroy {
     // The backend now uses RememberMe itself to decide whether the refresh-token
     // cookie survives a browser restart (see AuthController.SetAuthCookies), so it
     // has to travel in the request body too, not just drive local storage choice.
-    this.auth.login({ ...loginDto, RememberMe: rememberMe ?? false } as any, rememberMe ?? false).subscribe({
+    this.auth.login({ ...loginDto, RememberMe: rememberMe ?? false } as unknown as UserLoginDto, rememberMe ?? false).subscribe({
       next: () => {
         this.loading = false;
         if (this.auth.isSubscribed) {
@@ -116,7 +100,7 @@ export class LoginComponent implements OnInit, AfterViewInit, OnDestroy {
           this.router.navigateByUrl(ret);
         }
       },
-      error: (err: any) => {
+      error: (err: AppHttpError) => {
         this.loading = false;
         this.serverError = err.i18nKey ?? err.message;
       },

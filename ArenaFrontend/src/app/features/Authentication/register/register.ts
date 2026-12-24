@@ -1,4 +1,4 @@
-import { Component, inject, AfterViewInit, NgZone, OnInit, OnDestroy } from '@angular/core';
+import { Component, inject, AfterViewInit, OnInit, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import {
   ReactiveFormsModule, FormBuilder, Validators,
@@ -6,6 +6,7 @@ import {
 } from '@angular/forms';
 import { Router } from '@angular/router';
 import { AuthService } from '../../../core/services/auth';
+import type { UserRegisterDto } from '../../../core/models/auth';
 import { strictEmailValidator } from '../../../shared/utils/validators/strict-email.validator';
 import { strongPasswordValidator } from '../../../shared/utils/validators/password.validator';
 import { minAgeValidator } from '../../../shared/utils/validators/min-age.validator';
@@ -14,6 +15,8 @@ import { realisticBodyValidator } from '../../../shared/utils/validators/realist
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
 import { TranslationService } from '../../../core/services/translation.service';
 import { ThemeService } from '../../../core/services/themeservice';
+import { GoogleSignInService, GoogleCredentialResponse } from '../../../core/services/google-sign-in.service';
+import { AppHttpError } from '../../../core/interceptors/error/error-interceptor';
 import { Subscription } from 'rxjs';
 
 export function passwordsMatch(): ValidatorFn {
@@ -37,7 +40,7 @@ export class RegisterComponent implements OnInit, AfterViewInit, OnDestroy {
   private fb        = inject(FormBuilder);
   private auth      = inject(AuthService);
   private router    = inject(Router);
-  private ngZone    = inject(NgZone);
+  private googleSignIn = inject(GoogleSignInService);
   readonly t        = inject(TranslationService);
   readonly themeService = inject(ThemeService);
   private translate = inject(TranslateService);
@@ -91,29 +94,10 @@ get isDark() { return this.themeService.isDark; }
   }
 
   ngAfterViewInit(): void {
-    const waitForGoogle = setInterval(() => {
-      if (typeof (window as any).google !== 'undefined') {
-        clearInterval(waitForGoogle);
-        this.initGoogleButton();
-      }
-    }, 100);
+    this.googleSignIn.renderButton('google-btn', 'continue_with', (response) => this.handleGoogleResponse(response));
   }
 
-  private initGoogleButton(): void {
-    (window as any).google.accounts.id.initialize({
-      client_id: '656089986689-anh4euktf142is1dmbeqq9ovank82cjc.apps.googleusercontent.com',
-      callback: (response: any) => {
-        this.ngZone.run(() => this.handleGoogleResponse(response));
-      }
-    });
-
-    (window as any).google.accounts.id.renderButton(
-      document.getElementById('google-btn'),
-      { theme: 'outline', size: 'large', text: 'continue_with', width: 376 }
-    );
-  }
-
-  handleGoogleResponse(response: any): void {
+  handleGoogleResponse(response: GoogleCredentialResponse): void {
     const idToken = response.credential;
     this.loading = true;
     this.serverError = '';
@@ -127,7 +111,7 @@ get isDark() { return this.themeService.isDark; }
           this.router.navigate(['/']);
         }
       },
-      error: (err: any) => {
+      error: (err: AppHttpError) => {
         this.loading = false;
         this.serverError = err.i18nKey ?? err.message;
       }
@@ -139,14 +123,14 @@ get isDark() { return this.themeService.isDark; }
     this.loading = true;
     this.serverError = '';
 
-    this.auth.register(this.form.getRawValue() as any).subscribe({
+    this.auth.register(this.form.getRawValue() as unknown as UserRegisterDto).subscribe({
       next: (res) => {
         this.loading = false;
         this.router.navigate(['/confirm-email'], {
           queryParams: { userId: res.userId, email: this.form.value.email }
         });
       },
-      error: (err: any) => { this.loading = false; this.serverError = err.i18nKey ?? err.message; },
+      error: (err: AppHttpError) => { this.loading = false; this.serverError = err.i18nKey ?? err.message; },
     });
   }
 

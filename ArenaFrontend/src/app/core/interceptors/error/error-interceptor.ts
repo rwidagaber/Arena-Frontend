@@ -21,6 +21,13 @@ const STATUS_MESSAGE_KEYS: Record<number, string> = {
 const DEFAULT_ERROR_KEY = 'auth.errors.somethingWrong';
 const SESSION_EXPIRED_KEY = 'auth.errors.sessionExpired';
 
+/** The shape every error thrown by this interceptor has: a translated message
+ *  plus the i18n key it came from, so callers can re-translate on language switch. */
+export interface AppHttpError extends Error {
+  i18nKey: string;
+  i18nParams?: Record<string, unknown>;
+}
+
 const isTechnical = (msg: string): boolean => {
   const technicalPatterns = [
     /at\s+\w+\s*\(/,
@@ -63,7 +70,7 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
           const msg = isTechnical(err.message)
             ? translate.instant(DEFAULT_ERROR_KEY)
             : err.message;
-          const key = isTechnical(err.message) ? DEFAULT_ERROR_KEY : (err as any).i18nKey;
+          const key = isTechnical(err.message) ? DEFAULT_ERROR_KEY : (err as Partial<AppHttpError>).i18nKey;
           return throwError(() => Object.assign(new Error(msg), { i18nKey: key }));
         }
         return translatedError(DEFAULT_ERROR_KEY);
@@ -94,9 +101,10 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
           bodyMsg = errorBody.title;
         }
 
-        // ✅ هنا — بعد استخراج bodyMsg، اشيك على الـ code
+        // Server-coded errors (e.g. "this account only supports Google sign-in")
+        // take priority over the generic body-message extraction above.
         const serverCode = (typeof errorBody === 'object' && errorBody !== null)
-          ? (errorBody as any).code as string | undefined
+          ? (errorBody as { code?: string }).code
           : undefined;
 
         if (serverCode === 'GOOGLE_ACCOUNT_ONLY') {

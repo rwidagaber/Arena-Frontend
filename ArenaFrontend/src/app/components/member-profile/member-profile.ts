@@ -5,10 +5,10 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { catchError, of, forkJoin } from 'rxjs';
 import { AuthService } from '../../core/services/auth';
 import { MemberService } from '../../core/services/member.service';
-import { ProgressReportService, AttendanceRecord, ProgressSummaryDto, CreateProgressLogDto } from '../../core/services/progress-report.service';
+import { ProgressReportService, AttendanceRecord, ProgressSummaryDto } from '../../core/services/progress-report.service';
 import { switchMap } from 'rxjs/operators';
 import type { GetProfileDto, UserSubscriptionDto } from '../../core/models/auth';
-import type { MemberProfile as MemberProfileModel, UpdateProfileDto } from '../../core/models/member';
+import type { MemberProfile as MemberProfileModel } from '../../core/models/member';
 import { DashboardSidebar, DashboardSection } from './dashboard-sidebar/dashboard-sidebar';
 import { MembershipSection } from './membership-section/membership-section';
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
@@ -27,8 +27,10 @@ import type { BookingDto } from '../../core/models/booking';
 import { AccountEditModal } from './account-edit-modal/account-edit-modal';
 import { ChangePasswordModal } from './change-password-modal/change-password-modal';
 import { DeleteAccountModal } from './delete-account-modal/delete-account-modal';
+import { BodyStatsEditModal } from './body-stats-edit-modal/body-stats-edit-modal';
 import { StreakFreezeService, StreakFreezeStatus } from '../../core/services/streak-freeze.service';
 import { MemberStatsEngine } from './member-stats.engine';
+import { CelebrationEngine } from './celebration.engine';
 
 
 function mapAuthToProfile(dto: GetProfileDto): MemberProfileModel {
@@ -72,6 +74,7 @@ function mapAuthToProfile(dto: GetProfileDto): MemberProfileModel {
     AccountEditModal,
     ChangePasswordModal,
     DeleteAccountModal,
+    BodyStatsEditModal,
 ],
   templateUrl: './member-profile.html',
   styleUrl: './member-profile.css',
@@ -235,14 +238,6 @@ export class MemberProfile implements OnInit {
   daysSinceLastWorkout = this.statsEngine.daysSinceLastWorkout;
   weightLogData = this.statsEngine.weightLogData;
 
-  /** Parse a number input, keeping 0 (so it can be rejected) and blank -> null. */
-  parseEditNum(v: string): number | null {
-    const t = (v ?? '').trim();
-    if (t === '') return null;
-    const n = Number(t);
-    return Number.isFinite(n) ? n : null;
-  }
-
   // ══════════ Account settings modals (extracted to standalone components) ══════════
   showAccountEdit = signal(false);
   showChangePassword = signal(false);
@@ -276,19 +271,6 @@ export class MemberProfile implements OnInit {
   }
 
   isEditing = signal(false);
-  editFirstName = signal('');
-  editLastName = signal('');
-  editWeight = signal<number | null>(null);
-  editHeight = signal<number | null>(null);
-  editPhone = signal('');
-  editGender = signal('');
-  savingEdit = signal(false);
-  editError = signal<string | null>(null);
-  editImage = signal<string | null>(null);
-  editGoal = signal('');
-  editTargetWeight = signal<number | null>(null);
-  editBodyFat = signal<number | null>(null);
-  editMuscle = signal<number | null>(null);
 
   // Fitness goal options (values match the backend MemberProfile.Goal)
   readonly goalOptions = [
@@ -302,45 +284,6 @@ export class MemberProfile implements OnInit {
     const g = this.profile()?.goal;
     return this.goalOptions.find(o => o.value === g)?.labelKey ?? null;
   });
-
-  /** Per-field validation for the edit form (translation keys). */
-  editFieldErrors = computed<Record<string, string>>(() => {
-    const e: Record<string, string> = {};
-    const positive = (v: number | null) => v != null && v <= 0;
-    if (!this.editFirstName().trim()) e['firstName'] = 'memberProfile.dash.valRequired';
-    if (!this.editLastName().trim()) e['lastName'] = 'memberProfile.dash.valRequired';
-    if (positive(this.editWeight())) e['weight'] = 'memberProfile.dash.valPositive';
-    if (positive(this.editHeight())) e['height'] = 'memberProfile.dash.valPositive';
-    if (positive(this.editTargetWeight())) e['targetWeight'] = 'memberProfile.dash.valPositive';
-    if (positive(this.editMuscle())) e['muscle'] = 'memberProfile.dash.valPositive';
-    const bf = this.editBodyFat();
-    if (bf != null && (bf <= 0 || bf > 100)) e['bodyFat'] = 'memberProfile.dash.valPercent';
-    return e;
-  });
-
-  editValid = computed(() => Object.keys(this.editFieldErrors()).length === 0);
-
-  /** Keep dialog focus inside the modal (Tab / Shift+Tab cycle). */
-  onEditKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Tab') return;
-    const modal = event.currentTarget as HTMLElement;
-    const focusable = Array.from(
-      modal.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      )
-    ).filter(el => el.offsetParent !== null);
-    if (!focusable.length) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement as HTMLElement;
-    if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
 
   /** Progress toward the target weight as a 0–100% bar. Uses the first logged
       weight as the starting point; falls back to current weight when there are
@@ -370,219 +313,48 @@ export class MemberProfile implements OnInit {
   });
 
   openEdit(): void {
-    const p = this.profile();
-    if (!p) return;
-    this.editFirstName.set(p.firstName || '');
-    this.editLastName.set(p.lastName || '');
-    this.editWeight.set(p.weight ?? null);
-    this.editHeight.set(p.height ?? null);
-    this.editPhone.set(p.phoneNumber || '');
-    this.editGender.set(p.gender || '');
-    this.editImage.set(p.profileImage ?? null);
-    this.editGoal.set(p.goal || '');
-    this.editTargetWeight.set(p.targetWeight ?? null);
-    this.editBodyFat.set(this.currentBodyFat());
-    this.editMuscle.set(this.currentMuscleMass());
-    this.editError.set(null);
+    if (!this.profile()) return;
     this.isEditing.set(true);
-    // Move focus into the dialog once it renders (a11y: focus management).
-    setTimeout(() => {
-      document.querySelector<HTMLElement>('.edit-modal input, .edit-modal select')?.focus();
-    });
   }
 
-  closeEdit(): void {
-    if (this.savingEdit()) return;
+  onBodyStatsSaved(result: { profile: MemberProfileModel; progress: ProgressSummaryDto | null }): void {
+    this.profile.set(result.profile);
+    if (result.progress) this.progressSummary.set(result.progress);
     this.isEditing.set(false);
-    this.editError.set(null);
   }
 
-  saveEdit(): void {
-    const p = this.profile();
-    if (!p || this.savingEdit() || !this.editValid()) return;
-
-    const dto: UpdateProfileDto = {
-      firstName: this.editFirstName().trim(),
-      lastName: this.editLastName().trim(),
-      phoneNumber: this.editPhone().trim() || undefined,
-      weight: this.editWeight() ?? undefined,
-      height: this.editHeight() ?? undefined,
-      gender: this.editGender() || undefined,
-      profileImage: this.editImage() ?? undefined,
-      goal: this.editGoal() || undefined,
-      targetWeight: this.editTargetWeight() ?? undefined,
-    };
-
-    // Body-composition fields (weight/body fat/muscle) live in the progress log.
-    // If any changed, append a new measurement so the dashboard AND the
-    // Progress Report page stay in sync with the database.
-    const newWeight = this.editWeight();
-    const newBodyFat = this.editBodyFat();
-    const newMuscle = this.editMuscle();
-    const bodyCompChanged =
-      (newWeight != null && newWeight !== (p.weight ?? null)) ||
-      newBodyFat !== this.currentBodyFat() ||
-      newMuscle !== this.currentMuscleMass();
-    const logWeight = newWeight ?? p.weight ?? null;
-    const progressDto: CreateProgressLogDto | null =
-      bodyCompChanged && logWeight != null
-        ? { weight: logWeight, bodyFat: newBodyFat, muscleMass: newMuscle }
-        : null;
-
-    this.savingEdit.set(true);
-    this.editError.set(null);
-
-    // 1) Persist profile fields, then 2) optionally append a progress log.
-    this.memberService.updateProfile(dto).pipe(
-      switchMap(() => progressDto ? this.progressService.createProgressEntry(progressDto) : of(null))
-    ).subscribe({
-      next: () => {
-        // Re-fetch the canonical profile + progress so derived fields stay accurate
-        forkJoin({
-          profile: this.memberService.getProfile().pipe(catchError(() => of(null))),
-          progress: this.progressService.getProgress().pipe(catchError(() => of(null as ProgressSummaryDto | null))),
-        }).subscribe(result => {
-          if (result.profile) {
-            // The canonical /profile read-back can omit fields (they're gated
-            // server-side), which would wipe values we just saved. Keep the
-            // freshly-saved data whenever the read-back returns null for it.
-            const fresh = result.profile;
-            this.profile.set({
-              ...fresh,
-              goal: fresh.goal ?? dto.goal ?? p.goal,
-              targetWeight: fresh.targetWeight ?? dto.targetWeight ?? p.targetWeight,
-              weight: fresh.weight ?? dto.weight ?? p.weight,
-              height: fresh.height ?? dto.height ?? p.height,
-              gender: fresh.gender ?? dto.gender ?? p.gender,
-              phoneNumber: fresh.phoneNumber ?? dto.phoneNumber ?? p.phoneNumber,
-              profileImage: fresh.profileImage ?? dto.profileImage ?? p.profileImage,
-            });
-          } else {
-            // Refresh failed — apply what we sent
-            this.profile.set({
-              ...p,
-              firstName: dto.firstName ?? p.firstName,
-              lastName: dto.lastName ?? p.lastName,
-              phoneNumber: dto.phoneNumber ?? p.phoneNumber,
-              weight: dto.weight ?? p.weight,
-              height: dto.height ?? p.height,
-              gender: dto.gender ?? p.gender,
-              profileImage: dto.profileImage ?? p.profileImage,
-              goal: dto.goal ?? p.goal,
-              targetWeight: dto.targetWeight ?? p.targetWeight,
-            });
-          }
-          if (result.progress) this.progressSummary.set(result.progress);
-          this.savingEdit.set(false);
-          this.isEditing.set(false);
-        });
-      },
-      error: (err) => {
-        this.savingEdit.set(false);
-        const e = err?.error;
-        const msg = Array.isArray(e) ? e.join(', ')
-          : typeof e === 'string' ? e
-          : e?.message ?? e?.title ?? err?.message;
-        // Surface the real backend reason (e.g. validation / DB errors) instead of a generic message
-        console.error('Profile save failed:', err?.status, e);
-        this.editError.set(msg || this.translate.instant('memberProfile.dash.saveFailed'));
-      },
-    });
-  }
-
-  // ════════ Celebration modal (streak / achievement) ════════
-  showCelebration = signal(false);
-  confettiPieces = Array.from({ length: 32 }, (_, i) => ({
-    left: (i * 7 + (i % 5) * 11) % 100,
-    delay: (i % 8) * 0.13,
-    duration: 2.3 + (i % 5) * 0.45,
-    color: ['#C6EF2E', '#38BDF8', '#A78BFA', '#FB7185', '#FBBF24'][i % 5],
-    size: 6 + (i % 4) * 3,
-    round: i % 3 === 0,
-  }));
-
-  closeCelebration(): void { this.showCelebration.set(false); }
-
-  /** Confetti only for celebratory tiers (3+ day streak), so a 0/1-day
-   *  "welcome back" stays calm and the milestones feel earned. */
-  celebrationConfetti = computed(() => this.currentStreak() >= 3);
-
-  /** Pop the streak-tier welcome modal once per browser session. */
-  private maybeShowWelcome(): void {
-    let seen = false;
-    try { seen = sessionStorage.getItem('arena_dash_welcome') === '1'; } catch { seen = false; }
-    if (seen) return;
-    try { sessionStorage.setItem('arena_dash_welcome', '1'); } catch { /* ignore */ }
-    setTimeout(() => this.showCelebration.set(true), 600);
-  }
+  // ════════ Celebration / achievement-unlock popups ════════
+  private celebration = new CelebrationEngine({
+    streakMilestones: this.streakMilestones,
+    workoutMilestones: this.workoutMilestones,
+    currentStreak: this.currentStreak,
+  });
+  showCelebration = this.celebration.showCelebration;
+  confettiPieces = this.celebration.confettiPieces;
+  closeCelebration(): void { this.celebration.closeCelebration(); }
+  celebrationConfetti = this.celebration.celebrationConfetti;
+  achievementUnlock = this.celebration.achievementUnlock;
+  closeAchievement(): void { this.celebration.closeAchievement(); }
 
   // After the dashboard data loads (so streak/workout counts are real), run the
-  // post-load popups once. A newly-earned achievement takes priority over the
-  // generic welcome, so the member never sees two overlays stacked.
-  // The welcome only belongs on the member-profile dashboard view, so we hold
-  // off until the 'profile' section is active — never on QR/workout/diet/etc.
+  // post-load popups once. The welcome only belongs on the member-profile
+  // dashboard view, so we hold off until the 'profile' section is active —
+  // never on QR/workout/diet/etc.
   private postLoadHandled = false;
   private postLoadEffect = effect(() => {
     if (this.loading()) return;
     if (this.activeSection() !== 'profile') return;
     if (this.postLoadHandled) return;
     this.postLoadHandled = true;
-    if (this.checkNewAchievements()) return;
-    this.maybeShowWelcome();
+    this.celebration.checkAndCelebrate();
   });
-
-  // ════════ Achievement unlocked modal ════════
-  // Fires once when a member NEWLY earns a streak/workout milestone. The set of
-  // already-earned milestones is persisted; on first ever run we seed it
-  // silently so we only celebrate genuinely new unlocks going forward.
-  private readonly achievedKey = 'arena_achieved_milestones';
-  achievementUnlock = signal<{ icon: string; isEmoji: boolean; labelKey: string; n: number } | null>(null);
-  closeAchievement(): void { this.achievementUnlock.set(null); }
-
-  /** Every currently-unlocked milestone, ordered least → most significant. */
-  private allUnlockedAchievements(): { key: string; icon: string; isEmoji: boolean; labelKey: string; n: number }[] {
-    const out: { key: string; icon: string; isEmoji: boolean; labelKey: string; n: number }[] = [];
-    for (const m of this.streakMilestones()) {
-      if (m.unlocked) out.push({ key: `streak-${m.days}`, icon: m.icon, isEmoji: false, labelKey: m.labelKey, n: m.days });
-    }
-    for (const m of this.workoutMilestones()) {
-      if (m.unlocked) out.push({ key: `workout-${m.count}`, icon: m.icon, isEmoji: true, labelKey: m.labelKey, n: m.count });
-    }
-    return out;
-  }
-
-  /** Returns true when a newly-earned milestone was found (and queued to celebrate). */
-  private checkNewAchievements(): boolean {
-    const unlocked = this.allUnlockedAchievements();
-    let seen: string[] | null = null;
-    try {
-      const raw = localStorage.getItem(this.achievedKey);
-      seen = raw === null ? null : (JSON.parse(raw) ?? []);
-    } catch { seen = []; }
-
-    // First ever run — seed silently, celebrate only future unlocks.
-    if (seen === null) {
-      try { localStorage.setItem(this.achievedKey, JSON.stringify(unlocked.map(u => u.key))); } catch { /* ignore */ }
-      return false;
-    }
-
-    const seenSet = new Set(seen);
-    const newly = unlocked.filter(u => !seenSet.has(u.key));
-    if (!newly.length) return false;
-
-    try { localStorage.setItem(this.achievedKey, JSON.stringify(unlocked.map(u => u.key))); } catch { /* ignore */ }
-    // Celebrate the most significant newly-earned milestone.
-    const best = newly[newly.length - 1];
-    setTimeout(() => this.achievementUnlock.set({ icon: best.icon, isEmoji: best.isEmoji, labelKey: best.labelKey, n: best.n }), 700);
-    return true;
-  }
 
   /** Close the top-most open overlay on Escape. */
   @HostListener('document:keydown.escape')
   onEscape(): void {
     if (this.achievementUnlock()) { this.closeAchievement(); return; }
     if (this.showCelebration()) { this.closeCelebration(); return; }
-    if (this.isEditing()) { this.closeEdit(); return; }
+    if (this.isEditing()) { this.isEditing.set(false); return; }
   }
 
   // ════════ Settings ════════
@@ -653,7 +425,7 @@ export class MemberProfile implements OnInit {
   ngOnInit(): void {
     const cached = this.auth.currentUser$.subscribe(user => {
       if (user && user.firstName) {
-        this.profile.set(mapAuthToProfile(user));
+        this.profile.set(mapAuthToProfile(user as unknown as GetProfileDto));
       }
     });
     cached.unsubscribe();
